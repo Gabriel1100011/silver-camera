@@ -3,6 +3,8 @@ package com.silver.camera.ui.glass
 import android.graphics.RuntimeShader
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -20,6 +22,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.graphics.Shape
@@ -143,7 +146,12 @@ fun LiquidGlassPill(
 
     val isPreview = LocalInspectionMode.current
     val glassModifier = if (isPreview) {
-        Modifier
+        previewGlassModifier(
+            shape = RoundedCornerShape(999.dp),
+            accentColor = accentColor,
+            isActive = isActive,
+            baseAlpha = if (isActive) 0.64f else 0.50f,
+        )
     } else {
         Modifier.liquidGlassSurface(
             cornerRadius = 999.dp,
@@ -198,7 +206,12 @@ fun LiquidGlassIconButton(
 
     val isPreview = LocalInspectionMode.current
     val glassModifier = if (isPreview) {
-        Modifier
+        previewGlassModifier(
+            shape = CircleShape,
+            accentColor = accentColor,
+            isActive = isActive,
+            baseAlpha = if (isActive) 0.62f else 0.48f,
+        )
     } else {
         Modifier.liquidGlassSurface(
             cornerRadius = size / 2,
@@ -240,7 +253,12 @@ fun LiquidGlassPanel(
 ) {
     val isPreview = LocalInspectionMode.current
     val glassModifier = if (isPreview) {
-        Modifier
+        previewGlassModifier(
+            shape = shape,
+            accentColor = accentColor,
+            isActive = accentStrength > 0.15f,
+            baseAlpha = 0.72f,
+        )
     } else {
         Modifier.liquidGlassSurface(
             cornerRadius = cornerRadius,
@@ -287,7 +305,12 @@ fun LiquidGlassShutterButton(
             .clip(CircleShape)
             .then(
                 if (isPreview) {
-                    Modifier
+                    previewGlassModifier(
+                        shape = CircleShape,
+                        accentColor = accentColor,
+                        isActive = true,
+                        baseAlpha = 0.45f,
+                    )
                 } else {
                     Modifier.liquidGlassSurface(
                         cornerRadius = 38.dp,
@@ -318,6 +341,15 @@ fun LiquidGlassShutterButton(
                 .then(
                     if (isPreview) {
                         Modifier
+                            .background(
+                                Brush.verticalGradient(
+                                    listOf(
+                                        Color.White.copy(alpha = 0.95f),
+                                        Color(0xFFDADEE6).copy(alpha = 0.88f),
+                                    ),
+                                ),
+                            )
+                            .border(1.dp, Color.White.copy(alpha = 0.65f), CircleShape)
                     } else {
                         Modifier.liquidGlassSurface(
                             cornerRadius = 29.dp,
@@ -330,4 +362,28 @@ fun LiquidGlassShutterButton(
                 ),
         )
     }
+}
+
+private fun previewGlassModifier(
+    shape: Shape,
+    accentColor: Color,
+    isActive: Boolean,
+    baseAlpha: Float,
+): Modifier {
+    val borderColor = if (isActive) {
+        accentColor.copy(alpha = 0.68f)
+    } else {
+        Color.White.copy(alpha = 0.24f)
+    }
+    return Modifier
+        .background(
+            brush = Brush.verticalGradient(
+                listOf(
+                    Color(0xFF1F232A).copy(alpha = baseAlpha),
+                    Color(0xFF0E1014).copy(alpha = (baseAlpha + 0.14f).coerceAtMost(0.95f)),
+                ),
+            ),
+            shape = shape,
+        )
+        .border(width = 0.85.dp, color = borderColor, shape = shape)
 }

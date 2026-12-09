@@ -3,7 +3,6 @@ package com.silver.camera.ui.components
 import android.graphics.Bitmap
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -18,7 +17,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.LockOpen
+import androidx.compose.material.icons.rounded.Cameraswitch
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -39,6 +38,8 @@ import com.silver.camera.model.ExposureLimitState
 import com.silver.camera.model.ExposureMode
 import com.silver.camera.model.FocalLengthMath
 import com.silver.camera.model.ShutterSpeedTable
+import com.silver.camera.model.WhiteBalanceMath
+import com.silver.camera.model.WhiteBalanceMode
 import com.silver.camera.ui.glass.LiquidGlassIconButton
 import com.silver.camera.ui.glass.LiquidGlassPill
 import com.silver.camera.ui.glass.LiquidGlassShutterButton
@@ -55,8 +56,7 @@ fun BottomControlDock(
     lastPhotoThumbnail: Bitmap?,
     onToggleDrawer: (ActiveDrawer) -> Unit,
     onQuickSwipeZoom: (deltaPx: Float) -> Unit,
-    onCycleBwFilter: () -> Unit,
-    onUnlockAeAf: () -> Unit,
+    onSwitchCamera: () -> Unit,
     onShutterClick: () -> Unit,
     onGalleryClick: () -> Unit,
     modifier: Modifier = Modifier,
@@ -73,7 +73,7 @@ fun BottomControlDock(
     ) {
         // Row 1: Minimal floating trigger pills
         Row(
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             // Film Stock Chip
@@ -161,6 +161,32 @@ fun BottomControlDock(
                     )
                 }
             }
+
+            // White Balance Chip (Film / Auto / Custom Kelvin)
+            val wbLabel = when (uiState.whiteBalanceMode) {
+                WhiteBalanceMode.FILM -> "WB"
+                WhiteBalanceMode.AUTO -> "AWB"
+                WhiteBalanceMode.CUSTOM -> WhiteBalanceMath.formatKelvin(uiState.customWbKelvin)
+            }
+            val wbActive = uiState.activeDrawer == ActiveDrawer.WHITE_BALANCE ||
+                uiState.whiteBalanceMode != WhiteBalanceMode.FILM
+            LiquidGlassPill(
+                onClick = { onToggleDrawer(ActiveDrawer.WHITE_BALANCE) },
+                accentColor = filmAccent,
+                isActive = wbActive,
+            ) {
+                RotatingContent(rotationDegrees = uiState.iconRotationDegrees) {
+                    Text(
+                        text = wbLabel,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = if (uiState.whiteBalanceMode != WhiteBalanceMode.FILM) {
+                            filmAccent
+                        } else {
+                            SilverColors.GlassTextPrimary
+                        },
+                    )
+                }
+            }
         }
 
         // Row 2: Gallery | Shutter | Contextual B&W Filter or AE/AF Unlock
@@ -205,62 +231,23 @@ fun BottomControlDock(
                 isCapturing = uiState.isCapturing,
             )
 
-            // Right: Contextual B&W filter quick-cycle disc (Pan 400) or AE/AF Unlock
-            when {
-                uiState.filmStock.supportsBwFilters -> {
-                    val filterColor = Color(uiState.bwFilter.tintColorArgb)
-                    LiquidGlassIconButton(
-                        onClick = onCycleBwFilter,
-                        size = 46.dp,
-                        accentColor = filterColor,
-                        isActive = uiState.bwFilter != BwLightFilter.NONE,
-                    ) {
-                        RotatingContent(rotationDegrees = uiState.iconRotationDegrees) {
-                            Box(
-                                modifier = Modifier
-                                    .size(26.dp)
-                                    .clip(CircleShape)
-                                    .background(
-                                        if (uiState.bwFilter == BwLightFilter.NONE) {
-                                            Color.Transparent
-                                        } else {
-                                            filterColor.copy(alpha = 0.28f)
-                                        },
-                                    )
-                                    .border(1.3.dp, filterColor, CircleShape),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(
-                                    text = uiState.bwFilter.shortLabel,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = filterColor,
-                                )
-                            }
-                        }
+            // Right: Front/Rear Camera Flip button symmetrical with Gallery thumbnail
+            if (uiState.capabilities.hasFrontCamera) {
+                LiquidGlassIconButton(
+                    onClick = onSwitchCamera,
+                    size = 46.dp,
+                ) {
+                    RotatingContent(rotationDegrees = uiState.iconRotationDegrees) {
+                        Icon(
+                            imageVector = Icons.Rounded.Cameraswitch,
+                            contentDescription = "Switch Camera",
+                            tint = SilverColors.GlassTextPrimary,
+                            modifier = Modifier.size(20.dp),
+                        )
                     }
                 }
-
-                uiState.isAeAfLocked -> {
-                    LiquidGlassIconButton(
-                        onClick = onUnlockAeAf,
-                        size = 46.dp,
-                        accentColor = filmAccent,
-                        isActive = true,
-                    ) {
-                        RotatingContent(rotationDegrees = uiState.iconRotationDegrees) {
-                            Icon(
-                                imageVector = Icons.Rounded.LockOpen,
-                                contentDescription = "Unlock AE/AF",
-                                tint = filmAccent,
-                                modifier = Modifier.size(20.dp),
-                            )
-                        }
-                    }
-                }
-
-                else -> {
-                    Spacer(modifier = Modifier.size(46.dp))
-                }
+            } else {
+                Spacer(modifier = Modifier.size(46.dp))
             }
         }
     }

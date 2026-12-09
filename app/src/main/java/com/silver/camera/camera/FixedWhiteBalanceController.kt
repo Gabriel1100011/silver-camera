@@ -3,10 +3,13 @@ package com.silver.camera.camera
 import android.hardware.camera2.CaptureRequest
 import com.silver.camera.model.AwbTarget
 import com.silver.camera.model.FilmStock
+import com.silver.camera.model.WhiteBalanceMath
+import com.silver.camera.model.WhiteBalanceMode
 
 /**
- * Applies hardware-locked White Balance per film stock when supported by the Camera2 HAL,
- * falling back to calibrated shader temperature shift on limited devices/emulators.
+ * Applies hardware-locked White Balance per film stock, Auto WB, or Custom Kelvin WB
+ * when supported by the Camera2 HAL, falling back to calibrated shader temperature shift
+ * on limited devices/emulators.
  */
 object FixedWhiteBalanceController {
 
@@ -14,6 +17,42 @@ object FixedWhiteBalanceController {
         val hardwareFixedApplied: Boolean,
         val fallbackShaderShift: Float,
     )
+
+    fun apply(
+        builder: CaptureRequest.Builder,
+        filmStock: FilmStock,
+        wbMode: WhiteBalanceMode,
+        customKelvin: Int,
+        availableAwbModes: IntArray,
+    ): WbApplyResult {
+        return when (wbMode) {
+            WhiteBalanceMode.AUTO -> {
+                builder.set(
+                    CaptureRequest.CONTROL_AWB_MODE,
+                    CaptureRequest.CONTROL_AWB_MODE_AUTO,
+                )
+                WbApplyResult(hardwareFixedApplied = false, fallbackShaderShift = 0f)
+            }
+
+            WhiteBalanceMode.CUSTOM -> {
+                val hasDaylight = availableAwbModes.contains(CaptureRequest.CONTROL_AWB_MODE_DAYLIGHT)
+                builder.set(
+                    CaptureRequest.CONTROL_AWB_MODE,
+                    if (hasDaylight) {
+                        CaptureRequest.CONTROL_AWB_MODE_DAYLIGHT
+                    } else {
+                        CaptureRequest.CONTROL_AWB_MODE_AUTO
+                    },
+                )
+                WbApplyResult(
+                    hardwareFixedApplied = hasDaylight,
+                    fallbackShaderShift = WhiteBalanceMath.kelvinToShaderShift(customKelvin),
+                )
+            }
+
+            WhiteBalanceMode.FILM -> applyForFilm(builder, filmStock, availableAwbModes)
+        }
+    }
 
     fun applyForFilm(
         builder: CaptureRequest.Builder,

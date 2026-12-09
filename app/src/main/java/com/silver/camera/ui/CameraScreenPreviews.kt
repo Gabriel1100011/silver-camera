@@ -8,6 +8,7 @@ import com.silver.camera.model.BwLightFilter
 import com.silver.camera.model.CameraUiState
 import com.silver.camera.model.ExposureMode
 import com.silver.camera.model.FilmStock
+import com.silver.camera.model.WhiteBalanceMode
 import com.silver.camera.ui.theme.SilverCameraTheme
 
 @Preview(showBackground = true, backgroundColor = 0xFF000000, widthDp = 412, heightDp = 915)
@@ -69,6 +70,39 @@ fun PreviewZoomRulerDrawer() {
     }
 }
 
+@Preview(showBackground = true, backgroundColor = 0xFF000000, widthDp = 412, heightDp = 915)
+@Composable
+fun PreviewWhiteBalanceDrawer() {
+    SilverCameraTheme {
+        PreviewCameraHost(
+            CameraUiState(
+                filmStock = FilmStock.COLOR_200,
+                whiteBalanceMode = WhiteBalanceMode.CUSTOM,
+                customWbKelvin = 4300,
+                activeDrawer = ActiveDrawer.WHITE_BALANCE,
+                focalLengthMm = 35f,
+            ),
+        )
+    }
+}
+
+@Preview(showBackground = true, backgroundColor = 0xFF000000, widthDp = 412, heightDp = 915)
+@Composable
+fun PreviewGrainDrawer() {
+    SilverCameraTheme {
+        PreviewCameraHost(
+            CameraUiState(
+                filmStock = FilmStock.PAN_400,
+                activeDrawer = ActiveDrawer.GRAIN,
+                isCustomGrain = true,
+                grainAmount = 0.65f,
+                grainSize = 0.40f,
+                focalLengthMm = 35f,
+            ),
+        )
+    }
+}
+
 @Composable
 private fun PreviewCameraHost(state: CameraUiState) {
     CameraScreen(
@@ -87,6 +121,12 @@ private fun PreviewCameraHost(state: CameraUiState) {
         onSelectExposureMode = {},
         onEvChanged = {},
         onShutterStopSelected = {},
+        onSelectWhiteBalanceMode = {},
+        onCustomWbKelvinDragged = {},
+        onWbKelvinPresetSelected = {},
+        onGrainAmountChanged = {},
+        onGrainSizeChanged = {},
+        onResetGrain = {},
         onFocalLengthDragged = {},
         onPrimeSelected = {},
         onQuickSwipeZoom = {},

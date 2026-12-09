@@ -29,6 +29,7 @@ data class PhotoExifMetadata(
     val exposureTimeNs: Long,
     val iso: Int,
     val focalLength35mm: Float,
+    val whiteBalanceSummary: String,
 )
 
 /**
@@ -153,7 +154,7 @@ class MediaStoreRepository(private val context: Context) {
         exif.setAttribute(ExifInterface.TAG_IMAGE_DESCRIPTION, description)
         exif.setAttribute(
             ExifInterface.TAG_USER_COMMENT,
-            "Film=${metadata.filmStock.displayName}; WB=${metadata.filmStock.wbLabel}; " +
+            "Film=${metadata.filmStock.displayName}; WB=${metadata.whiteBalanceSummary}; " +
                 "Filter=${metadata.bwFilter.displayName}; Frame=${metadata.aspectFrame.label}; " +
                 "Mode=${metadata.exposureMode.name}; Eq35mm=${metadata.focalLength35mm.roundToInt()}mm",
         )

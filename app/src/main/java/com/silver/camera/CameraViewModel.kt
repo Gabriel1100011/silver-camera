@@ -16,6 +16,7 @@ import com.silver.camera.gl.FilmPreviewRenderer
 import com.silver.camera.gl.FilmRenderConfig
 import com.silver.camera.haptics.CameraHaptics
 import com.silver.camera.model.ActiveDrawer
+import com.silver.camera.model.AspectCropMath
 import com.silver.camera.model.AspectFrame
 import com.silver.camera.model.BwLightFilter
 import com.silver.camera.model.CameraUiState
@@ -23,10 +24,13 @@ import com.silver.camera.model.ExposureMode
 import com.silver.camera.model.FilmStock
 import com.silver.camera.model.FocusIndicatorState
 import com.silver.camera.model.FocalLengthMath
+import com.silver.camera.model.GrainMath
 import com.silver.camera.model.LensFacing
 import com.silver.camera.model.OrientationRotationMath
 import com.silver.camera.model.ShutterSpeedStop
 import com.silver.camera.model.ShutterSpeedTable
+import com.silver.camera.model.WhiteBalanceMath
+import com.silver.camera.model.WhiteBalanceMode
 import com.silver.camera.sensor.DeviceOrientationTracker
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -57,6 +61,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     private var lastHapticPrime: Int? = null
     private var lastHapticEvTick: Int = 0
     private var lastHapticShutterNs: Long = 8_000_000L
+    private var lastHapticWbKelvin: Int = WhiteBalanceMath.DAYLIGHT_ANCHOR_KELVIN
+    private var lastHapticGrainAmountTick: Int = -1
+    private var lastHapticGrainSizeTick: Int = -1
 
     private val cameraController = Camera2Controller(
         context = application,
@@ -132,6 +139,11 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     selectedShutterStop = stop,
                     flashMode = saved.flashMode,
                     gridOverlayMode = saved.gridMode,
+                    whiteBalanceMode = saved.whiteBalanceMode,
+                    customWbKelvin = saved.customWbKelvin,
+                    isCustomGrain = saved.isCustomGrain,
+                    grainAmount = saved.grainAmount,
+                    grainSize = saved.grainSize,
                 )
             }
             pushSettingsToCameraAndGl()
@@ -196,9 +208,57 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     fun selectFilmStock(stock: FilmStock) {
         if (_uiState.value.filmStock == stock) return
         haptics.modeSwitch()
-        _uiState.update { it.copy(filmStock = stock) }
+        _uiState.update { state ->
+            if (state.isCustomGrain) {
+                state.copy(filmStock = stock)
+            } else {
+                state.copy(
+                    filmStock = stock,
+                    grainAmount = GrainMath.defaultAmountFor(stock),
+                    grainSize = GrainMath.defaultSizeFor(stock),
+                )
+            }
+        }
         pushSettingsToCameraAndGl()
         viewModelScope.launch { prefsRepo.updateFilmStock(stock) }
+    }
+
+    fun updateGrainAmount(value: Float) {
+        val clamped = value.coerceIn(0f, 1f)
+        val tick = (clamped * 20f).roundToInt()
+        if (tick != lastHapticGrainAmountTick) {
+            lastHapticGrainAmountTick = tick
+            haptics.dialTick()
+        }
+        _uiState.update { it.copy(isCustomGrain = true, grainAmount = clamped) }
+        pushGlConfig()
+        val state = _uiState.value
+        viewModelScope.launch { prefsRepo.updateGrain(true, state.grainAmount, state.grainSize) }
+    }
+
+    fun updateGrainSize(value: Float) {
+        val clamped = value.coerceIn(0f, 1f)
+        val tick = (clamped * 20f).roundToInt()
+        if (tick != lastHapticGrainSizeTick) {
+            lastHapticGrainSizeTick = tick
+            haptics.dialTick()
+        }
+        _uiState.update { it.copy(isCustomGrain = true, grainSize = clamped) }
+        pushGlConfig()
+        val state = _uiState.value
+        viewModelScope.launch { prefsRepo.updateGrain(true, state.grainAmount, state.grainSize) }
+    }
+
+    fun resetGrainToFilmDefault() {
+        haptics.modeSwitch()
+        val stock = _uiState.value.filmStock
+        val amount = GrainMath.defaultAmountFor(stock)
+        val size = GrainMath.defaultSizeFor(stock)
+        _uiState.update {
+            it.copy(isCustomGrain = false, grainAmount = amount, grainSize = size)
+        }
+        pushGlConfig()
+        viewModelScope.launch { prefsRepo.updateGrain(false, amount, size) }
     }
 
     fun selectBwFilter(filter: BwLightFilter) {
@@ -249,6 +309,47 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update { it.copy(selectedShutterStop = stop) }
         pushCameraSettings()
         viewModelScope.launch { prefsRepo.updateShutterNs(stop.exposureTimeNs) }
+    }
+
+    fun selectWhiteBalanceMode(mode: WhiteBalanceMode) {
+        if (_uiState.value.whiteBalanceMode == mode) return
+        haptics.modeSwitch()
+        _uiState.update { it.copy(whiteBalanceMode = mode) }
+        pushCameraSettings()
+        viewModelScope.launch { prefsRepo.updateWhiteBalanceMode(mode) }
+    }
+
+    fun updateCustomWbKelvin(rawKelvin: Float) {
+        val snapped = WhiteBalanceMath.snapKelvin(rawKelvin)
+        if (snapped != lastHapticWbKelvin) {
+            lastHapticWbKelvin = snapped
+            haptics.dialTick()
+        }
+        _uiState.update {
+            it.copy(
+                whiteBalanceMode = WhiteBalanceMode.CUSTOM,
+                customWbKelvin = snapped,
+            )
+        }
+        pushCameraSettings()
+        viewModelScope.launch { prefsRepo.updateCustomWbKelvin(snapped) }
+    }
+
+    fun selectWbKelvinPreset(kelvin: Int) {
+        val snapped = WhiteBalanceMath.snapKelvin(kelvin.toFloat())
+        lastHapticWbKelvin = snapped
+        haptics.zoomPrimeDetent()
+        _uiState.update {
+            it.copy(
+                whiteBalanceMode = WhiteBalanceMode.CUSTOM,
+                customWbKelvin = snapped,
+            )
+        }
+        pushCameraSettings()
+        viewModelScope.launch {
+            prefsRepo.updateWhiteBalanceMode(WhiteBalanceMode.CUSTOM)
+            prefsRepo.updateCustomWbKelvin(snapped)
+        }
     }
 
     fun updateFocalLengthFromRuler(rawMm: Float) {
@@ -370,7 +471,13 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 ),
             )
         }
-        cameraController.triggerTapToFocus(normX, normY, lockAeAf)
+        val (sensorX, sensorY) = AspectCropMath.mapDisplayTapToSensorNorm(
+            tapX = normX,
+            tapY = normY,
+            sourceAspectRatio = 0.75f,
+            frame = _uiState.value.aspectFrame,
+        )
+        cameraController.triggerTapToFocus(sensorX, sensorY, lockAeAf)
     }
 
     fun unlockAeAf() {
@@ -401,6 +508,13 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         val captureExposureMode = current.exposureMode
         val captureFocalMm = current.focalLengthMm
         val captureWbShift = fallbackWbShift
+        val captureGrainStrength = GrainMath.amountToShaderStrength(current.grainAmount)
+        val captureGrainGridSize = GrainMath.sizeToGrainGrid(current.grainSize)
+        val captureWbSummary = when (current.whiteBalanceMode) {
+            WhiteBalanceMode.FILM -> "${captureStock.wbLabel} (Film)"
+            WhiteBalanceMode.AUTO -> "Auto"
+            WhiteBalanceMode.CUSTOM -> WhiteBalanceMath.formatKelvin(current.customWbKelvin)
+        }
 
         cameraController.captureStill(captureRotation) { result ->
             result.onSuccess { raw ->
@@ -415,6 +529,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                                 fallbackWbShift = captureWbShift,
                                 isFrontFacing = raw.isFrontFacing,
                                 deviceRotationDegrees = raw.deviceRotationDegrees,
+                                grainStrength = captureGrainStrength,
+                                grainGridSize = captureGrainGridSize,
                             ),
                         )
                         val savedUri = mediaRepo.savePhotoWithExif(
@@ -427,6 +543,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                                 exposureTimeNs = raw.exposureTimeNs,
                                 iso = raw.iso,
                                 focalLength35mm = captureFocalMm,
+                                whiteBalanceSummary = captureWbSummary,
                             ),
                         )
                         val thumb = mediaRepo.loadThumbnail(savedUri, 160)
@@ -487,6 +604,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 zoomRatio = state.zoomRatio,
                 flashMode = state.flashMode,
                 lensFacing = state.lensFacing,
+                whiteBalanceMode = state.whiteBalanceMode,
+                customWbKelvin = state.customWbKelvin,
             ),
         )
     }
@@ -499,6 +618,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 bwFilter = state.bwFilter,
                 aspectFrame = state.aspectFrame,
                 fallbackWbShift = fallbackWbShift,
+                grainStrength = GrainMath.amountToShaderStrength(state.grainAmount),
+                grainGridSize = GrainMath.sizeToGrainGrid(state.grainSize),
             ),
         )
     }

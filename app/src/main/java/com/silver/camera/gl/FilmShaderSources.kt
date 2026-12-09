@@ -98,6 +98,35 @@ void main() {
 }
 """
 
+    fun ambientExtractFragment(): String {
+        return """#version 300 es
+#extension GL_OES_EGL_image_external_essl3 : require
+precision highp float;
+
+in vec2 vTexCoord;
+out vec4 fragColor;
+
+uniform samplerExternalOES uSourceTex;
+uniform mat4 uTexMatrix;
+uniform int uFilmId;
+uniform vec3 uBwFilterWeights;
+
+void main() {
+    vec2 uv = (uTexMatrix * vec4(vTexCoord, 0.0, 1.0)).xy;
+    vec3 c = texture(uSourceTex, uv).rgb;
+    if (uFilmId == 2) {
+        float mono = dot(c, uBwFilterWeights);
+        c = vec3(mono * 1.006, mono, mono * 0.990);
+    } else if (uFilmId == 1) {
+        c *= vec3(0.92, 0.99, 1.10);
+    } else {
+        c *= vec3(1.06, 1.01, 0.92);
+    }
+    fragColor = vec4(clamp(c, 0.0, 1.0), 1.0);
+}
+"""
+    }
+
     fun filmCompositeFragment(
         isExternalOes: Boolean,
         applyCropMask: Boolean,
@@ -105,18 +134,38 @@ void main() {
         val ext = if (isExternalOes) "#extension GL_OES_EGL_image_external_essl3 : require\n" else ""
         val samplerType = if (isExternalOes) "samplerExternalOES" else "sampler2D"
         val uniformMatrix = if (isExternalOes) "uniform mat4 uTexMatrix;\n" else ""
+        val uvVar = if (applyCropMask) "camUv" else "vTexCoord"
         val sampleExpr = if (isExternalOes) {
-            "vec2 srcUv = (uTexMatrix * vec4(vTexCoord, 0.0, 1.0)).xy;\n    vec3 srgb = texture(uCameraTex, srcUv).rgb;"
+            "vec2 srcUv = (uTexMatrix * vec4($uvVar, 0.0, 1.0)).xy;\n    vec3 srgb = texture(uCameraTex, srcUv).rgb;"
         } else {
-            "vec3 srgb = texture(uCameraTex, vTexCoord).rgb;"
+            "vec3 srgb = texture(uCameraTex, $uvVar).rgb;"
+        }
+        val ambientUniforms = if (applyCropMask) {
+            "uniform sampler2D uAmbientTex;\nuniform vec4 uDisplayRect;\n"
+        } else {
+            ""
         }
         val cropCheck = if (applyCropMask) {
             """
-    if (vTexCoord.x < uCropRect.x || vTexCoord.x > uCropRect.z ||
-        vTexCoord.y < uCropRect.y || vTexCoord.y > uCropRect.w) {
-        fragColor = vec4(0.0, 0.0, 0.0, 1.0);
+    vec2 frameLocalUv = (vTexCoord - uDisplayRect.xy) / max(uDisplayRect.zw - uDisplayRect.xy, vec2(0.001));
+    vec2 dMin = max(vec2(0.0) - frameLocalUv, vec2(0.0));
+    vec2 dMax = max(frameLocalUv - vec2(1.0), vec2(0.0));
+    float distOutside = length(dMin + dMax);
+    if (distOutside > 0.0001) {
+        vec2 bleedFrameUv = clamp(frameLocalUv, vec2(0.03), vec2(0.97));
+        bleedFrameUv = mix(bleedFrameUv, vec2(0.5), clamp(distOutside * 0.35, 0.0, 0.28));
+        vec2 bleedCamUv = mix(uCropRect.xy, uCropRect.zw, bleedFrameUv);
+        vec3 amb = texture(uAmbientTex, bleedCamUv).rgb;
+        float edgeGlow = exp(-distOutside * 9.5);
+        float frostGain = mix(0.24, 0.54, edgeGlow);
+        vec3 frosted = amb * frostGain + vec3(0.020, 0.023, 0.029) * (0.40 + 0.60 * edgeGlow);
+        float frostNoise = (hash12(floor(gl_FragCoord.xy) + uGrainSeed * 3.1) - 0.5) * 0.022;
+        frosted += vec3(frostNoise);
+        frosted += amb * exp(-distOutside * 140.0) * 0.16;
+        fragColor = vec4(clamp(frosted, 0.0, 1.0), 1.0);
         return;
     }
+    vec2 camUv = mix(uCropRect.xy, uCropRect.zw, frameLocalUv);
 """
         } else {
             ""
@@ -130,11 +179,12 @@ out vec4 fragColor;
 
 uniform $samplerType uCameraTex;
 uniform sampler2D uHalationTex;
-$uniformMatrix
+$ambientUniforms$uniformMatrix
 uniform int uFilmId;            // 0 = Color 200, 1 = ColorNight 800T, 2 = Pan 400
 uniform vec3 uBwFilterWeights;  // Linear RGB weights for Pan 400
 uniform float uHalationStrength;
 uniform float uGrainStrength;
+uniform float uGrainGridSize;
 uniform float uFallbackWbShift; // <0 = cool tungsten fallback, 0 = hardware WB, >0 = warm daylight
 uniform vec4 uCropRect;         // (left, top, right, bottom)
 uniform vec2 uFrameSize;
@@ -362,18 +412,18 @@ $cropCheck
     $sampleExpr
     vec3 lin = pow(max(srgb, 0.0), vec3(2.2));
 
-    // Optional fallback WB shift only if hardware AWB presets were unavailable
-    if (uFallbackWbShift < -0.05) {
-        // Cool 3200K tungsten shift
-        lin *= vec3(0.84, 0.98, 1.24);
-    } else if (uFallbackWbShift > 0.05) {
-        // Warm 5500K daylight nudge
-        lin *= vec3(1.06, 1.01, 0.92);
+    // Continuous WB temperature shift (custom Kelvin or fallback when hardware AWB presets unavailable)
+    if (abs(uFallbackWbShift) > 0.005) {
+        float t = clamp(uFallbackWbShift, -1.35, 1.35);
+        vec3 wbGain = (t < 0.0)
+            ? mix(vec3(1.0), vec3(0.82, 0.97, 1.28), -t)
+            : mix(vec3(1.0), vec3(1.24, 1.03, 0.78), t);
+        lin *= wbGain;
     }
 
     vec3 graded;
     if (uFilmId == 1) {
-        graded = applyColorNight800T(lin, vTexCoord);
+        graded = applyColorNight800T(lin, $uvVar);
     } else if (uFilmId == 2) {
         graded = applyPan400(lin);
     } else {
@@ -384,32 +434,34 @@ $cropCheck
 
     // Crop-local UV [0..1] inside active aspect frame for consistent grain & vignette
     vec2 cropSpan = max(uCropRect.zw - uCropRect.xy, vec2(0.01));
-    vec2 cropLocalUv = (vTexCoord - uCropRect.xy) / cropSpan;
-    float cropAspect = (cropSpan.x * max(uFrameSize.x, 1.0)) / (cropSpan.y * max(uFrameSize.y, 1.0));
+    vec2 cropLocalUv = ${if (applyCropMask) "frameLocalUv" else "(vTexCoord - uCropRect.xy) / cropSpan"};
+    float cropAspect = ${if (applyCropMask) "max(uFrameSize.x, 1.0) / max(uFrameSize.y, 1.0)" else "(cropSpan.x * max(uFrameSize.x, 1.0)) / (cropSpan.y * max(uFrameSize.y, 1.0))"};
 
-    // Resolution-normalized film grain (finer 1850 grid for Color 200D GrainSize=0, 1400 for 800T/400)
-    float grainBase = (uFilmId == 0) ? 1850.0 : 1400.0;
-    vec2 grainGrid = (cropAspect >= 1.0)
-        ? vec2(grainBase * cropAspect, grainBase)
-        : vec2(grainBase, grainBase / max(cropAspect, 0.1));
-    vec2 grainCell = floor(cropLocalUv * grainGrid);
-    float n1 = hash12(grainCell + uGrainSeed * 17.31);
-    float n2 = hash12(grainCell * 1.37 + uGrainSeed * 43.17);
-    float gaussianApprox = (n1 + n2 - 1.0); // [-1..1] triangular distribution
+    // Resolution-normalized film grain (user-controlled density & amount)
+    if (uGrainStrength > 0.0005) {
+        float grainBase = max(uGrainGridSize, 200.0);
+        vec2 grainGrid = (cropAspect >= 1.0)
+            ? vec2(grainBase * cropAspect, grainBase)
+            : vec2(grainBase, grainBase / max(cropAspect, 0.1));
+        vec2 grainCell = floor(cropLocalUv * grainGrid);
+        float n1 = hash12(grainCell + uGrainSeed * 17.31);
+        float n2 = hash12(grainCell * 1.37 + uGrainSeed * 43.17);
+        float gaussianApprox = (n1 + n2 - 1.0); // [-1..1] triangular distribution
 
-    float lum = dot(outSrgb, vec3(0.299, 0.587, 0.114));
-    float midtoneEnv = 4.0 * lum * (1.0 - lum);
-    float grainAmt = uGrainStrength * (0.35 + 0.65 * midtoneEnv);
+        float lum = dot(outSrgb, vec3(0.299, 0.587, 0.114));
+        float midtoneEnv = 4.0 * lum * (1.0 - lum);
+        float grainAmt = uGrainStrength * (0.35 + 0.65 * midtoneEnv);
 
-    if (uFilmId == 2) {
-        outSrgb += vec3(gaussianApprox * grainAmt);
-    } else {
-        float nChroma = (hash12(grainCell + uGrainSeed * 91.7) - 0.5) * 0.35;
-        outSrgb += vec3(
-            gaussianApprox * grainAmt + nChroma * grainAmt,
-            gaussianApprox * grainAmt,
-            gaussianApprox * grainAmt - nChroma * grainAmt
-        );
+        if (uFilmId == 2) {
+            outSrgb += vec3(gaussianApprox * grainAmt);
+        } else {
+            float nChroma = (hash12(grainCell + uGrainSeed * 91.7) - 0.5) * 0.35;
+            outSrgb += vec3(
+                gaussianApprox * grainAmt + nChroma * grainAmt,
+                gaussianApprox * grainAmt,
+                gaussianApprox * grainAmt - nChroma * grainAmt
+            );
+        }
     }
 
     // Optical corner vignette inside the cropped frame (PostCropVignetteAmount -16 for Color 200D)

@@ -30,7 +30,6 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
-import com.silver.camera.model.AspectCropMath
 import com.silver.camera.model.AspectFrame
 import com.silver.camera.model.FocusIndicatorState
 import com.silver.camera.model.GridOverlayMode
@@ -114,16 +113,12 @@ fun ViewfinderOverlay(
             },
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
-            val crop = AspectCropMath.computeNormalizedCropRect(
-                sourceAspectRatio = size.width / size.height.coerceAtLeast(1f),
-                frame = aspectFrame,
-            )
-            val left = crop.left * size.width
-            val top = crop.top * size.height
-            val width = crop.width * size.width
-            val height = crop.height * size.height
+            val left = 0f
+            val top = 0f
+            val width = size.width
+            val height = size.height
 
-            // Subtle glass hairline around active aspect crop
+            // Subtle glass hairline around edge-fitted active aspect frame
             drawRect(
                 color = Color.White.copy(alpha = 0.24f),
                 topLeft = Offset(left, top),

@@ -35,6 +35,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
@@ -48,8 +49,11 @@ import com.silver.camera.model.ExposureLimitState
 import com.silver.camera.model.ExposureMode
 import com.silver.camera.model.FilmStock
 import com.silver.camera.model.FocalLengthMath
+import com.silver.camera.model.GrainMath
 import com.silver.camera.model.ShutterSpeedStop
 import com.silver.camera.model.ShutterSpeedTable
+import com.silver.camera.model.WhiteBalanceMath
+import com.silver.camera.model.WhiteBalanceMode
 import com.silver.camera.ui.glass.LiquidGlassPanel
 import com.silver.camera.ui.glass.LiquidGlassPill
 import com.silver.camera.ui.theme.SilverColors
@@ -68,6 +72,12 @@ fun FloatingControlDrawers(
     onSelectExposureMode: (ExposureMode) -> Unit,
     onEvChanged: (Float) -> Unit,
     onShutterStopSelected: (ShutterSpeedStop) -> Unit,
+    onSelectWhiteBalanceMode: (WhiteBalanceMode) -> Unit,
+    onCustomWbKelvinDragged: (Float) -> Unit,
+    onWbKelvinPresetSelected: (Int) -> Unit,
+    onGrainAmountChanged: (Float) -> Unit,
+    onGrainSizeChanged: (Float) -> Unit,
+    onResetGrain: () -> Unit,
     onFocalLengthDragged: (Float) -> Unit,
     onPrimeSelected: (Int) -> Unit,
     modifier: Modifier = Modifier,
@@ -102,6 +112,24 @@ fun FloatingControlDrawers(
                 onSelectExposureMode = onSelectExposureMode,
                 onEvChanged = onEvChanged,
                 onShutterStopSelected = onShutterStopSelected,
+            )
+
+            ActiveDrawer.WHITE_BALANCE -> WhiteBalanceDrawer(
+                uiState = uiState,
+                accentColor = filmAccent,
+                onSelectWhiteBalanceMode = onSelectWhiteBalanceMode,
+                onCustomWbKelvinDragged = onCustomWbKelvinDragged,
+                onWbKelvinPresetSelected = onWbKelvinPresetSelected,
+            )
+
+            ActiveDrawer.GRAIN -> GrainDrawer(
+                grainAmount = uiState.grainAmount,
+                grainSize = uiState.grainSize,
+                isCustomGrain = uiState.isCustomGrain,
+                accentColor = filmAccent,
+                onAmountChanged = onGrainAmountChanged,
+                onSizeChanged = onGrainSizeChanged,
+                onResetGrain = onResetGrain,
             )
 
             ActiveDrawer.ZOOM -> ZoomDrawer(
@@ -626,6 +654,271 @@ private fun FrameDrawer(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun WhiteBalanceDrawer(
+    uiState: CameraUiState,
+    accentColor: Color,
+    onSelectWhiteBalanceMode: (WhiteBalanceMode) -> Unit,
+    onCustomWbKelvinDragged: (Float) -> Unit,
+    onWbKelvinPresetSelected: (Int) -> Unit,
+) {
+    LiquidGlassPanel(
+        accentColor = accentColor,
+        accentStrength = 0.18f,
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(
+                        WhiteBalanceMode.FILM to "FILM",
+                        WhiteBalanceMode.AUTO to "AUTO",
+                        WhiteBalanceMode.CUSTOM to "CUSTOM",
+                    ).forEach { (mode, label) ->
+                        LiquidGlassPill(
+                            onClick = { onSelectWhiteBalanceMode(mode) },
+                            accentColor = accentColor,
+                            isActive = uiState.whiteBalanceMode == mode,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        ) {
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = SilverColors.GlassTextPrimary,
+                            )
+                        }
+                    }
+                }
+
+                val statusText = when (uiState.whiteBalanceMode) {
+                    WhiteBalanceMode.FILM -> "${uiState.filmStock.wbLabel} · FILM"
+                    WhiteBalanceMode.AUTO -> "AUTO"
+                    WhiteBalanceMode.CUSTOM -> WhiteBalanceMath.formatKelvin(uiState.customWbKelvin)
+                }
+                Text(
+                    text = statusText,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = accentColor,
+                )
+            }
+
+            if (uiState.whiteBalanceMode == WhiteBalanceMode.CUSTOM) {
+                val minK = WhiteBalanceMath.MIN_KELVIN.toFloat()
+                val maxK = WhiteBalanceMath.MAX_KELVIN.toFloat()
+                val span = (maxK - minK).coerceAtLeast(1f)
+                var widthPx by remember { mutableFloatStateOf(1f) }
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(34.dp)
+                        .onSizeChanged { widthPx = it.width.toFloat().coerceAtLeast(1f) }
+                        .pointerInput(Unit) {
+                            detectHorizontalDragGestures { change, _ ->
+                                change.consume()
+                                val frac = (change.position.x / widthPx).coerceIn(0f, 1f)
+                                onCustomWbKelvinDragged(minK + frac * span)
+                            }
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Canvas(modifier = Modifier.fillMaxWidth().height(26.dp)) {
+                        drawLine(
+                            brush = Brush.horizontalGradient(
+                                colors = listOf(
+                                    Color(0xFF6FA8FF),
+                                    Color(0xFFFFFFFF),
+                                    Color(0xFFFFB85C),
+                                ),
+                            ),
+                            start = Offset(0f, size.height - 16.dp.toPx()),
+                            end = Offset(size.width, size.height - 16.dp.toPx()),
+                            strokeWidth = 2.dp.toPx(),
+                        )
+                        val totalTicks = 24
+                        for (i in 0..totalTicks) {
+                            val x = (i.toFloat() / totalTicks.toFloat()) * size.width
+                            val major = i % 4 == 0
+                            val tickH = if (major) 12.dp.toPx() else 6.dp.toPx()
+                            drawLine(
+                                color = if (major) Color.White.copy(alpha = 0.55f) else Color.White.copy(alpha = 0.25f),
+                                start = Offset(x, size.height - tickH),
+                                end = Offset(x, size.height),
+                                strokeWidth = if (major) 1.4.dp.toPx() else 1.dp.toPx(),
+                            )
+                        }
+                        val needleX = ((uiState.customWbKelvin - minK) / span).coerceIn(0f, 1f) * size.width
+                        drawLine(
+                            color = accentColor,
+                            start = Offset(needleX, 0f),
+                            end = Offset(needleX, size.height),
+                            strokeWidth = 2.5.dp.toPx(),
+                        )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                ) {
+                    WhiteBalanceMath.PRESET_KELVINS.forEach { preset ->
+                        val isNear = uiState.customWbKelvin == preset
+                        LiquidGlassPill(
+                            onClick = { onWbKelvinPresetSelected(preset) },
+                            accentColor = accentColor,
+                            isActive = isNear,
+                            contentPadding = PaddingValues(horizontal = 9.dp, vertical = 5.dp),
+                        ) {
+                            Text(
+                                text = "${preset}K",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (isNear) accentColor else SilverColors.GlassTextSecondary,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun GrainDrawer(
+    grainAmount: Float,
+    grainSize: Float,
+    isCustomGrain: Boolean,
+    accentColor: Color,
+    onAmountChanged: (Float) -> Unit,
+    onSizeChanged: (Float) -> Unit,
+    onResetGrain: () -> Unit,
+) {
+    LiquidGlassPanel(
+        accentColor = accentColor,
+        accentStrength = 0.18f,
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "GRAIN",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = SilverColors.GlassTextPrimary,
+                )
+                LiquidGlassPill(
+                    onClick = onResetGrain,
+                    accentColor = accentColor,
+                    isActive = !isCustomGrain,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 5.dp),
+                ) {
+                    Text(
+                        text = "FILM DEFAULT",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (!isCustomGrain) accentColor else SilverColors.GlassTextSecondary,
+                    )
+                }
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = "AMOUNT",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = SilverColors.GlassTextMuted,
+                    )
+                    Text(
+                        text = GrainMath.formatPercent(grainAmount),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = accentColor,
+                    )
+                }
+                GrainSliderRuler(
+                    value = grainAmount,
+                    accentColor = accentColor,
+                    onValueChanged = onAmountChanged,
+                )
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = "SIZE",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = SilverColors.GlassTextMuted,
+                    )
+                    Text(
+                        text = GrainMath.formatPercent(grainSize),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = accentColor,
+                    )
+                }
+                GrainSliderRuler(
+                    value = grainSize,
+                    accentColor = accentColor,
+                    onValueChanged = onSizeChanged,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun GrainSliderRuler(
+    value: Float,
+    accentColor: Color,
+    onValueChanged: (Float) -> Unit,
+) {
+    var widthPx by remember { mutableFloatStateOf(1f) }
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(34.dp)
+            .onSizeChanged { widthPx = it.width.toFloat().coerceAtLeast(1f) }
+            .pointerInput(Unit) {
+                detectHorizontalDragGestures { change, _ ->
+                    change.consume()
+                    val frac = (change.position.x / widthPx).coerceIn(0f, 1f)
+                    onValueChanged(frac)
+                }
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Canvas(modifier = Modifier.fillMaxWidth().height(26.dp)) {
+            val totalTicks = 20
+            for (i in 0..totalTicks) {
+                val x = (i.toFloat() / totalTicks.toFloat()) * size.width
+                val isMajor = i % 5 == 0
+                val tickH = if (isMajor) 14.dp.toPx() else 7.dp.toPx()
+                drawLine(
+                    color = if (isMajor) Color.White.copy(alpha = 0.55f) else Color.White.copy(alpha = 0.25f),
+                    start = Offset(x, size.height - tickH),
+                    end = Offset(x, size.height),
+                    strokeWidth = if (isMajor) 1.5.dp.toPx() else 1.dp.toPx(),
+                )
+            }
+            val needleX = value.coerceIn(0f, 1f) * size.width
+            drawLine(
+                color = accentColor,
+                start = Offset(needleX, 0f),
+                end = Offset(needleX, size.height),
+                strokeWidth = 2.4.dp.toPx(),
+            )
         }
     }
 }

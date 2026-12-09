@@ -58,4 +58,43 @@ class AspectCropMathTest {
         assertEquals(4000, lw270)
         assertEquals(1477, lh270)
     }
+
+    @Test
+    fun `computeDisplayFrameRect fits every aspect ratio to screen edges`() {
+        val screenAspect = 412f / 915f // ~0.450 portrait phone
+
+        // 3:2, 4:3, 4:5, 1:1 are wider than 0.450 -> touch left & right edges (left=0, right=1)
+        listOf(
+            AspectFrame.RATIO_3_2,
+            AspectFrame.RATIO_4_3,
+            AspectFrame.RATIO_4_5,
+            AspectFrame.RATIO_1_1,
+        ).forEach { frame ->
+            val rect = AspectCropMath.computeDisplayFrameRect(screenAspect, frame)
+            assertEquals("Frame ${frame.label} left", 0f, rect.left, 0.001f)
+            assertEquals("Frame ${frame.label} right", 1f, rect.right, 0.001f)
+            val bottomMargin = 1f - rect.bottom
+            org.junit.Assert.assertTrue(
+                "Frame ${frame.label} should sit slightly above center",
+                rect.top < bottomMargin,
+            )
+        }
+
+        // XPAN (24:65 = 0.369) is taller than 0.450 -> touches top & bottom edges (top=0, bottom=1)
+        val xpan = AspectCropMath.computeDisplayFrameRect(screenAspect, AspectFrame.XPAN)
+        assertEquals(0f, xpan.top, 0.001f)
+        assertEquals(1f, xpan.bottom, 0.001f)
+    }
+
+    @Test
+    fun `mapDisplayTapToSensorNorm maps center and edges into cropped sensor region`() {
+        val (cx, cy) = AspectCropMath.mapDisplayTapToSensorNorm(0.5f, 0.5f, 0.75f, AspectFrame.RATIO_1_1)
+        assertEquals(0.5f, cx, 0.001f)
+        assertEquals(0.5f, cy, 0.001f)
+
+        // 1:1 inside 3:4 portrait sensor crops top/bottom to [0.125 .. 0.875]
+        val (tx, ty) = AspectCropMath.mapDisplayTapToSensorNorm(0f, 0f, 0.75f, AspectFrame.RATIO_1_1)
+        assertEquals(0f, tx, 0.001f)
+        assertEquals(0.125f, ty, 0.001f)
+    }
 }

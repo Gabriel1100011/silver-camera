@@ -72,5 +72,11 @@ class FilmStockConfigTest {
             val redCurveIdx = applyFn.indexOf("color200RedCurve")
             assertTrue("HSL mixer must run before RGB curves", hslIdx in 0 until redCurveIdx)
         }
+
+        val ambientSrc = FilmShaderSources.ambientExtractFragment()
+        assertTrue(ambientSrc.contains("uSourceTex"))
+        assertTrue(previewShader.contains("uAmbientTex"))
+        assertTrue(previewShader.contains("uDisplayRect"))
+        assertFalse(exportShader.contains("uAmbientTex"))
     }
 }

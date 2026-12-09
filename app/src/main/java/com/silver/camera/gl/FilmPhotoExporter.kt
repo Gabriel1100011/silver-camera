@@ -277,7 +277,11 @@ object FilmPhotoExporter {
             )
             GLES30.glUniform1f(
                 GLES30.glGetUniformLocation(compositeProgram, "uGrainStrength"),
-                stock.grainStrength,
+                config.grainStrength,
+            )
+            GLES30.glUniform1f(
+                GLES30.glGetUniformLocation(compositeProgram, "uGrainGridSize"),
+                config.grainGridSize,
             )
             GLES30.glUniform1f(
                 GLES30.glGetUniformLocation(compositeProgram, "uFallbackWbShift"),

@@ -51,11 +51,14 @@ class FilmPreviewRenderer(
 
     private var quadBuffer: FloatBuffer? = null
     private var extractProgram: Int = 0
+    private var ambientExtractProgram: Int = 0
     private var blurProgram: Int = 0
     private var compositeProgram: Int = 0
 
     private var halationFboA: FboTarget? = null
     private var halationFboB: FboTarget? = null
+    private var ambientFboA: FboTarget? = null
+    private var ambientFboB: FboTarget? = null
 
     fun updateConfig(newConfig: FilmRenderConfig) {
         config = newConfig
@@ -147,6 +150,10 @@ class FilmPreviewRenderer(
             FilmShaderSources.FULLSCREEN_VERT,
             FilmShaderSources.halationExtractFragment(isExternalOes = true),
         )
+        ambientExtractProgram = GlProgramHelper.linkProgram(
+            FilmShaderSources.FULLSCREEN_VERT,
+            FilmShaderSources.ambientExtractFragment(),
+        )
         blurProgram = GlProgramHelper.linkProgram(
             FilmShaderSources.FULLSCREEN_VERT,
             FilmShaderSources.GAUSSIAN_BLUR_FRAG,
@@ -200,11 +207,21 @@ class FilmPreviewRenderer(
     private fun resizeHalationFbos(width: Int, height: Int) {
         val quarterW = (width / 4).coerceAtLeast(32)
         val quarterH = (height / 4).coerceAtLeast(32)
-        if (halationFboA?.width == quarterW && halationFboA?.height == quarterH) return
-        GlProgramHelper.deleteFboTarget(halationFboA)
-        GlProgramHelper.deleteFboTarget(halationFboB)
-        halationFboA = GlProgramHelper.createFboTarget(quarterW, quarterH)
-        halationFboB = GlProgramHelper.createFboTarget(quarterW, quarterH)
+        if (halationFboA?.width != quarterW || halationFboA?.height != quarterH) {
+            GlProgramHelper.deleteFboTarget(halationFboA)
+            GlProgramHelper.deleteFboTarget(halationFboB)
+            halationFboA = GlProgramHelper.createFboTarget(quarterW, quarterH)
+            halationFboB = GlProgramHelper.createFboTarget(quarterW, quarterH)
+        }
+
+        val eighthW = (width / 8).coerceAtLeast(24)
+        val eighthH = (height / 8).coerceAtLeast(24)
+        if (ambientFboA?.width != eighthW || ambientFboA?.height != eighthH) {
+            GlProgramHelper.deleteFboTarget(ambientFboA)
+            GlProgramHelper.deleteFboTarget(ambientFboB)
+            ambientFboA = GlProgramHelper.createFboTarget(eighthW, eighthH)
+            ambientFboB = GlProgramHelper.createFboTarget(eighthW, eighthH)
+        }
     }
 
     private fun drawFrame(updateTexImage: Boolean) {
@@ -226,6 +243,62 @@ class FilmPreviewRenderer(
         val stock = currentCfg.filmStock
         val fboA = halationFboA
         val fboB = halationFboB
+        val ambA = ambientFboA
+        val ambB = ambientFboB
+
+        // Ambient frosted-glass bleed pass (1/8-res extract + 2x wide separable Gaussian blur)
+        if (ambA != null && ambB != null && ambientExtractProgram != 0 && blurProgram != 0) {
+            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, ambA.fboId)
+            GLES30.glViewport(0, 0, ambA.width, ambA.height)
+            GLES30.glUseProgram(ambientExtractProgram)
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+            GLES30.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTextureId)
+            GLES30.glUniform1i(GLES30.glGetUniformLocation(ambientExtractProgram, "uSourceTex"), 0)
+            GLES30.glUniformMatrix4fv(
+                GLES30.glGetUniformLocation(ambientExtractProgram, "uTexMatrix"),
+                1,
+                false,
+                texMatrix,
+                0,
+            )
+            GLES30.glUniform1i(
+                GLES30.glGetUniformLocation(ambientExtractProgram, "uFilmId"),
+                stock.shaderId,
+            )
+            GLES30.glUniform3f(
+                GLES30.glGetUniformLocation(ambientExtractProgram, "uBwFilterWeights"),
+                currentCfg.bwFilter.redWeight,
+                currentCfg.bwFilter.greenWeight,
+                currentCfg.bwFilter.blueWeight,
+            )
+            GlProgramHelper.drawFullscreenQuad(qb)
+
+            val radii = floatArrayOf(2.6f, 4.2f)
+            for (blurStep in radii) {
+                GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, ambB.fboId)
+                GLES30.glViewport(0, 0, ambB.width, ambB.height)
+                GLES30.glUseProgram(blurProgram)
+                GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+                GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, ambA.texId)
+                GLES30.glUniform1i(GLES30.glGetUniformLocation(blurProgram, "uSourceTex"), 0)
+                GLES30.glUniform2f(
+                    GLES30.glGetUniformLocation(blurProgram, "uDirection"),
+                    blurStep / ambA.width.toFloat(),
+                    0f,
+                )
+                GlProgramHelper.drawFullscreenQuad(qb)
+
+                GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, ambA.fboId)
+                GLES30.glViewport(0, 0, ambA.width, ambA.height)
+                GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, ambB.texId)
+                GLES30.glUniform2f(
+                    GLES30.glGetUniformLocation(blurProgram, "uDirection"),
+                    0f,
+                    blurStep / ambB.height.toFloat(),
+                )
+                GlProgramHelper.drawFullscreenQuad(qb)
+            }
+        }
 
         // Passes 1-3: Multi-pass CineStill 800T halation
         if (stock == FilmStock.COLOR_NIGHT_800T && fboA != null && fboB != null &&
@@ -290,6 +363,10 @@ class FilmPreviewRenderer(
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, fboA?.texId ?: 0)
         GLES30.glUniform1i(GLES30.glGetUniformLocation(compositeProgram, "uHalationTex"), 1)
 
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE2)
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, ambA?.texId ?: 0)
+        GLES30.glUniform1i(GLES30.glGetUniformLocation(compositeProgram, "uAmbientTex"), 2)
+
         GLES30.glUniformMatrix4fv(
             GLES30.glGetUniformLocation(compositeProgram, "uTexMatrix"),
             1,
@@ -310,15 +387,34 @@ class FilmPreviewRenderer(
         )
         GLES30.glUniform1f(
             GLES30.glGetUniformLocation(compositeProgram, "uGrainStrength"),
-            stock.grainStrength,
+            currentCfg.grainStrength,
+        )
+        GLES30.glUniform1f(
+            GLES30.glGetUniformLocation(compositeProgram, "uGrainGridSize"),
+            currentCfg.grainGridSize,
         )
         GLES30.glUniform1f(
             GLES30.glGetUniformLocation(compositeProgram, "uFallbackWbShift"),
             currentCfg.fallbackWbShift,
         )
 
+        val screenAspect = surfaceWidth.toFloat() / surfaceHeight.toFloat().coerceAtLeast(1f)
+        val dispRect = AspectCropMath.computeDisplayFrameRect(
+            screenAspectRatio = screenAspect,
+            frame = currentCfg.aspectFrame,
+        )
+        val glBottom = 1f - dispRect.bottom
+        val glTop = 1f - dispRect.top
+        GLES30.glUniform4f(
+            GLES30.glGetUniformLocation(compositeProgram, "uDisplayRect"),
+            dispRect.left,
+            glBottom,
+            dispRect.right,
+            glTop,
+        )
+
         val crop = AspectCropMath.computeNormalizedCropRect(
-            sourceAspectRatio = surfaceWidth.toFloat() / surfaceHeight.toFloat(),
+            sourceAspectRatio = currentCfg.sourceAspectRatio,
             frame = currentCfg.aspectFrame,
         )
         GLES30.glUniform4f(
@@ -330,8 +426,8 @@ class FilmPreviewRenderer(
         )
         GLES30.glUniform2f(
             GLES30.glGetUniformLocation(compositeProgram, "uFrameSize"),
-            surfaceWidth.toFloat(),
-            surfaceHeight.toFloat(),
+            surfaceWidth.toFloat() * dispRect.width,
+            surfaceHeight.toFloat() * dispRect.height,
         )
         frameCounter = (frameCounter + 1) % 1024
         GLES30.glUniform1f(
@@ -352,13 +448,19 @@ class FilmPreviewRenderer(
         }
         GlProgramHelper.deleteFboTarget(halationFboA)
         GlProgramHelper.deleteFboTarget(halationFboB)
+        GlProgramHelper.deleteFboTarget(ambientFboA)
+        GlProgramHelper.deleteFboTarget(ambientFboB)
         halationFboA = null
         halationFboB = null
+        ambientFboA = null
+        ambientFboB = null
 
         if (extractProgram != 0) GLES30.glDeleteProgram(extractProgram)
+        if (ambientExtractProgram != 0) GLES30.glDeleteProgram(ambientExtractProgram)
         if (blurProgram != 0) GLES30.glDeleteProgram(blurProgram)
         if (compositeProgram != 0) GLES30.glDeleteProgram(compositeProgram)
         extractProgram = 0
+        ambientExtractProgram = 0
         blurProgram = 0
         compositeProgram = 0
 

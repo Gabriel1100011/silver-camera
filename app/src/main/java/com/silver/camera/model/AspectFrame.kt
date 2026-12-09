@@ -125,4 +125,48 @@ object AspectCropMath {
             croppedWidth to croppedHeight
         }
     }
+
+    /**
+     * Computes the centered maximal [0..1] display rectangle inside a screen of [screenAspectRatio]
+     * so every [AspectFrame] expands to touch either left/right or top/bottom screen edges.
+     */
+    fun computeDisplayFrameRect(
+        screenAspectRatio: Float,
+        frame: AspectFrame,
+        verticalBias: Float = 0.34f,
+    ): NormalizedRect {
+        val safeScreen = screenAspectRatio.coerceAtLeast(0.01f)
+        val targetAspect = frame.portraitAspectRatio
+        return if (targetAspect >= safeScreen) {
+            val normHeight = (safeScreen / targetAspect).coerceIn(0.01f, 1f)
+            val totalMarginY = 1f - normHeight
+            val topMargin = totalMarginY * verticalBias.coerceIn(0f, 1f)
+            NormalizedRect(
+                left = 0f,
+                top = topMargin,
+                right = 1f,
+                bottom = topMargin + normHeight,
+            )
+        } else {
+            val normWidth = (targetAspect / safeScreen).coerceIn(0.01f, 1f)
+            val marginX = (1f - normWidth) * 0.5f
+            NormalizedRect(left = marginX, top = 0f, right = 1f - marginX, bottom = 1f)
+        }
+    }
+
+    /**
+     * Maps a normalized [0..1] tap inside the edge-fitted displayed frame back into
+     * the [0..1] coordinate space of the upright [sourceAspectRatio] (3:4) camera sensor.
+     */
+    fun mapDisplayTapToSensorNorm(
+        tapX: Float,
+        tapY: Float,
+        sourceAspectRatio: Float,
+        frame: AspectFrame,
+    ): Pair<Float, Float> {
+        val crop = computeNormalizedCropRect(sourceAspectRatio, frame)
+        val sx = (crop.left + tapX.coerceIn(0f, 1f) * crop.width).coerceIn(0f, 1f)
+        val sy = (crop.top + tapY.coerceIn(0f, 1f) * crop.height).coerceIn(0f, 1f)
+        return sx to sy
+    }
 }

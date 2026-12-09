@@ -25,6 +25,8 @@ import com.silver.camera.model.ExposureMode
 import com.silver.camera.model.FilmStock
 import com.silver.camera.model.FlashMode
 import com.silver.camera.model.LensFacing
+import com.silver.camera.model.WhiteBalanceMath
+import com.silver.camera.model.WhiteBalanceMode
 import java.util.concurrent.Executor
 import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
@@ -39,6 +41,8 @@ data class CameraSettingsSnapshot(
     val zoomRatio: Float = 1f,
     val flashMode: FlashMode = FlashMode.OFF,
     val lensFacing: LensFacing = LensFacing.BACK,
+    val whiteBalanceMode: WhiteBalanceMode = WhiteBalanceMode.FILM,
+    val customWbKelvin: Int = WhiteBalanceMath.DAYLIGHT_ANCHOR_KELVIN,
 )
 
 data class CapturedPhotoData(
@@ -459,10 +463,12 @@ class Camera2Controller(
     ) {
         builder.set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
 
-        // Fixed White Balance per Film Stock
-        val wbResult = FixedWhiteBalanceController.applyForFilm(
+        // Fixed White Balance per Film Stock, Auto WB, or Custom Kelvin
+        val wbResult = FixedWhiteBalanceController.apply(
             builder = builder,
             filmStock = cfg.filmStock,
+            wbMode = cfg.whiteBalanceMode,
+            customKelvin = cfg.customWbKelvin,
             availableAwbModes = info.availableAwbModes,
         )
         onFallbackWbChanged(wbResult.fallbackShaderShift)

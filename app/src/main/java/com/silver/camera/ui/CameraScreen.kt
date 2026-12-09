@@ -2,32 +2,39 @@ package com.silver.camera.ui
 
 import android.graphics.Bitmap
 import android.view.TextureView
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.silver.camera.gl.FilmPreviewRenderer
 import com.silver.camera.model.ActiveDrawer
+import com.silver.camera.model.AspectCropMath
 import com.silver.camera.model.AspectFrame
 import com.silver.camera.model.BwLightFilter
 import com.silver.camera.model.CameraUiState
 import com.silver.camera.model.ExposureMode
 import com.silver.camera.model.FilmStock
 import com.silver.camera.model.ShutterSpeedStop
+import com.silver.camera.model.WhiteBalanceMode
 import com.silver.camera.ui.components.BottomControlDock
 import com.silver.camera.ui.components.FloatingControlDrawers
 import com.silver.camera.ui.components.TopControlBar
@@ -53,6 +60,12 @@ fun CameraScreen(
     onSelectExposureMode: (ExposureMode) -> Unit,
     onEvChanged: (Float) -> Unit,
     onShutterStopSelected: (ShutterSpeedStop) -> Unit,
+    onSelectWhiteBalanceMode: (WhiteBalanceMode) -> Unit,
+    onCustomWbKelvinDragged: (Float) -> Unit,
+    onWbKelvinPresetSelected: (Int) -> Unit,
+    onGrainAmountChanged: (Float) -> Unit,
+    onGrainSizeChanged: (Float) -> Unit,
+    onResetGrain: () -> Unit,
     onFocalLengthDragged: (Float) -> Unit,
     onPrimeSelected: (Int) -> Unit,
     onQuickSwipeZoom: (Float) -> Unit,
@@ -71,31 +84,35 @@ fun CameraScreen(
             .fillMaxSize()
             .background(SilverColors.Obsidian),
     ) {
-        // Centered native 3:4 upright camera viewfinder
-        Box(
-            modifier = Modifier
-                .align(Alignment.Center)
-                .fillMaxWidth()
-                .aspectRatio(3f / 4f),
-        ) {
-            if (!isPreview && previewRenderer != null) {
-                AndroidView(
-                    factory = { ctx ->
-                        TextureView(ctx).apply {
-                            isOpaque = true
-                            surfaceTextureListener = previewRenderer
-                        }
-                    },
-                    modifier = Modifier.fillMaxSize(),
-                )
-            } else {
-                // Darkroom backdrop for Compose IDE previews
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(Color(0xFF14171D)),
-                )
-            }
+        // Full-screen GL surface: sharp cropped frame in center + frosted-glass ambient light bleed outside
+        if (!isPreview && previewRenderer != null) {
+            AndroidView(
+                factory = { ctx ->
+                    TextureView(ctx).apply {
+                        isOpaque = true
+                        surfaceTextureListener = previewRenderer
+                    }
+                },
+                modifier = Modifier.fillMaxSize(),
+            )
+        } else {
+            // Preview-mode frosted-glass light bleed + simulated film frame
+            PreviewFrostedBleedBackdrop(
+                aspectFrame = uiState.aspectFrame,
+                filmAccent = filmAccent,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+
+        // Centered edge-fitted aspect frame interaction & hairline overlay
+        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+            val screenAspect = maxWidth.value / maxHeight.value.coerceAtLeast(1f)
+            val disp = AspectCropMath.computeDisplayFrameRect(
+                screenAspectRatio = screenAspect,
+                frame = uiState.aspectFrame,
+            )
+            val frameWidth = maxWidth * disp.width
+            val frameHeight = maxHeight * disp.height
 
             ViewfinderOverlay(
                 aspectFrame = uiState.aspectFrame,
@@ -107,7 +124,10 @@ fun CameraScreen(
                 onTapFocus = onTapFocus,
                 onPinchZoom = onPinchZoom,
                 onDismissDrawer = onDismissDrawer,
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .offset(x = maxWidth * disp.left, y = maxHeight * disp.top)
+                    .size(width = frameWidth, height = frameHeight),
             )
         }
 
@@ -118,13 +138,18 @@ fun CameraScreen(
             gridMode = uiState.gridOverlayMode,
             aspectFrame = uiState.aspectFrame,
             activeDrawer = uiState.activeDrawer,
-            hasFrontCamera = uiState.capabilities.hasFrontCamera,
+            supportsBwFilters = uiState.filmStock.supportsBwFilters,
+            bwFilter = uiState.bwFilter,
+            isAeAfLocked = uiState.isAeAfLocked,
+            isCustomGrain = uiState.isCustomGrain,
             accentColor = filmAccent,
             iconRotationDegrees = uiState.iconRotationDegrees,
             onCycleFlash = onCycleFlash,
             onCycleGrid = onCycleGrid,
             onToggleFrameDrawer = { onToggleDrawer(ActiveDrawer.FRAME) },
-            onSwitchCamera = onSwitchCamera,
+            onToggleGrainDrawer = { onToggleDrawer(ActiveDrawer.GRAIN) },
+            onCycleBwFilter = onCycleBwFilter,
+            onUnlockAeAf = onUnlockAeAf,
             modifier = Modifier.align(Alignment.TopCenter),
         )
 
@@ -141,6 +166,12 @@ fun CameraScreen(
                 onSelectExposureMode = onSelectExposureMode,
                 onEvChanged = onEvChanged,
                 onShutterStopSelected = onShutterStopSelected,
+                onSelectWhiteBalanceMode = onSelectWhiteBalanceMode,
+                onCustomWbKelvinDragged = onCustomWbKelvinDragged,
+                onWbKelvinPresetSelected = onWbKelvinPresetSelected,
+                onGrainAmountChanged = onGrainAmountChanged,
+                onGrainSizeChanged = onGrainSizeChanged,
+                onResetGrain = onResetGrain,
                 onFocalLengthDragged = onFocalLengthDragged,
                 onPrimeSelected = onPrimeSelected,
             )
@@ -150,8 +181,7 @@ fun CameraScreen(
                 lastPhotoThumbnail = lastPhotoThumbnail,
                 onToggleDrawer = onToggleDrawer,
                 onQuickSwipeZoom = onQuickSwipeZoom,
-                onCycleBwFilter = onCycleBwFilter,
-                onUnlockAeAf = onUnlockAeAf,
+                onSwitchCamera = onSwitchCamera,
                 onShutterClick = onShutterClick,
                 onGalleryClick = onGalleryClick,
             )
@@ -204,5 +234,67 @@ fun CameraPermissionScreen(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun PreviewFrostedBleedBackdrop(
+    aspectFrame: AspectFrame,
+    filmAccent: Color,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier = modifier) {
+        val screenAspect = size.width / size.height.coerceAtLeast(1f)
+        val disp = AspectCropMath.computeDisplayFrameRect(
+            screenAspectRatio = screenAspect,
+            frame = aspectFrame,
+        )
+        val cropLeft = disp.left * size.width
+        val cropTop = disp.top * size.height
+        val cropW = disp.width * size.width
+        val cropH = disp.height * size.height
+
+        // Smoked darkroom base
+        drawRect(color = Color(0xFF06070A))
+
+        // Frosted-glass ambient light bleed radiating outward from the active frame
+        drawRect(
+            brush = Brush.radialGradient(
+                colors = listOf(
+                    filmAccent.copy(alpha = 0.24f),
+                    Color(0xFF3E4B5E).copy(alpha = 0.22f),
+                    Color(0xFF101319).copy(alpha = 0.45f),
+                    Color(0xFF06070A),
+                ),
+                center = Offset(size.width * 0.5f, size.height * 0.46f),
+                radius = size.maxDimension * 0.68f,
+            ),
+        )
+        // Secondary top-sky & bottom-warmth frosted spill
+        drawRect(
+            brush = Brush.verticalGradient(
+                colors = listOf(
+                    Color(0xFF2B3D52).copy(alpha = 0.28f),
+                    Color.Transparent,
+                    filmAccent.copy(alpha = 0.14f),
+                    Color(0xFF07080B).copy(alpha = 0.70f),
+                ),
+            ),
+        )
+
+        // Sharp simulated viewfinder scene inside the exact active AspectFrame
+        drawRect(
+            brush = Brush.linearGradient(
+                colors = listOf(
+                    Color(0xFF283444),
+                    Color(0xFF1B212A),
+                    Color(0xFF27211A),
+                ),
+                start = Offset(cropLeft, cropTop),
+                end = Offset(cropLeft + cropW, cropTop + cropH),
+            ),
+            topLeft = Offset(cropLeft, cropTop),
+            size = Size(cropW, cropH),
+        )
     }
 }
