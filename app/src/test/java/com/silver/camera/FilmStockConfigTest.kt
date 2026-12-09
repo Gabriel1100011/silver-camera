@@ -64,6 +64,13 @@ class FilmStockConfigTest {
             assertTrue(src.contains("color200GreenCurve"))
             assertTrue(src.contains("color200BlueCurve"))
             assertTrue(src.contains("applyColor200Hsl"))
+            assertTrue(src.contains("lumMask"))
+            assertTrue(src.contains("splitAmt"))
+
+            val applyFn = src.substringAfter("vec3 applyColor200(vec3 lin)")
+            val hslIdx = applyFn.indexOf("applyColor200Hsl")
+            val redCurveIdx = applyFn.indexOf("color200RedCurve")
+            assertTrue("HSL mixer must run before RGB curves", hslIdx in 0 until redCurveIdx)
         }
     }
 }

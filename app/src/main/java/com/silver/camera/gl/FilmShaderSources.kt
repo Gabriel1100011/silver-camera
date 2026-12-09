@@ -255,6 +255,7 @@ vec3 applyColor200Hsl(vec3 srgb) {
     if (origSat < 0.01) return srgb;
 
     float satMask = smoothstep(0.05, 0.30, origSat);
+    float lumMask = smoothstep(0.08, 0.28, hsl.z);
     float wYellow = hueBandWeight(origH, 0.1667, 0.11);
     float wGreen  = hueBandWeight(origH, 0.3333, 0.12);
     float wAqua   = hueBandWeight(origH, 0.5000, 0.12);
@@ -263,18 +264,18 @@ vec3 applyColor200Hsl(vec3 srgb) {
     // Yellow: Hue -17, Sat -20, Lum +20
     hsl.x -= 0.0142 * wYellow;
     hsl.y *= (1.0 - 0.20 * wYellow);
-    hsl.z += 0.055 * wYellow * satMask;
+    hsl.z += 0.055 * wYellow * satMask * lumMask;
 
     // Green: Sat -10
     hsl.y *= (1.0 - 0.10 * wGreen);
 
-    // Aqua: Sat +17
-    hsl.y *= (1.0 + 0.17 * wAqua);
+    // Aqua: Sat +17 (gated from deep blacks)
+    hsl.y *= (1.0 + 0.17 * wAqua * lumMask);
 
-    // Blue: Hue -20, Sat +46, Lum +45
+    // Blue: Hue -20, Sat +46, Lum +45 (gated from deep blacks)
     hsl.x -= 0.0250 * wBlue;
-    hsl.y *= (1.0 + 0.46 * wBlue);
-    hsl.z += 0.125 * wBlue * satMask;
+    hsl.y *= (1.0 + 0.46 * wBlue * lumMask);
+    hsl.z += 0.125 * wBlue * satMask * lumMask;
 
     hsl.x = fract(hsl.x);
     hsl.y = clamp(hsl.y, 0.0, 1.0);
@@ -287,29 +288,34 @@ float softHighlightRolloff(float v) {
 }
 
 vec3 applyColor200(vec3 lin) {
-    // Color 200D (Lightroom PV2012 reference): Exposure +0.40 EV with soft highlight rolloff
-    vec3 exposed = lin * 1.3195079;
+    // Color 200D (Lightroom PV2012 reference): Exposure +0.35 EV with soft highlight rolloff
+    vec3 exposed = lin * 1.27456;
     exposed = vec3(
         softHighlightRolloff(exposed.r),
         softHighlightRolloff(exposed.g),
         softHighlightRolloff(exposed.b)
     );
 
-    // Perceptual sRGB space for Contrast -100 + PV2012 Master & RGB curves + HSL mixer
+    // Perceptual sRGB space: Contrast -100 -> HSL mixer -> PV2012 Master & RGB curves
     vec3 s = pow(clamp(exposed, 0.0, 1.0), vec3(1.0 / 2.2));
-    s = clamp(s + 0.068 * sin(6.2831853 * s), 0.0, 1.0);
+    s = clamp(s + 0.062 * sin(6.2831853 * s), 0.0, 1.0);
+    s = applyColor200Hsl(s);
 
     s = vec3(
         color200MasterCurve(s.r),
         color200MasterCurve(s.g),
         color200MasterCurve(s.b)
     );
-    s = vec3(
+    vec3 curved = vec3(
         color200RedCurve(s.r),
         color200GreenCurve(s.g),
         color200BlueCurve(s.b)
     );
-    s = applyColor200Hsl(s);
+    // Taper chromatic split in deepest blacks so Red-toe clip never turns blacks electric blue
+    float baseLum = dot(s, vec3(0.2126, 0.7152, 0.0722));
+    float splitAmt = 0.22 + 0.78 * smoothstep(0.04, 0.28, baseLum);
+    float avgC = (curved.r + curved.g + curved.b) / 3.0;
+    s = mix(vec3(avgC), curved, splitAmt);
 
     return pow(clamp(s, 0.0, 1.0), vec3(2.2));
 }
@@ -331,7 +337,8 @@ vec3 applyColorNight800T(vec3 lin, vec2 uv) {
     );
     col = clamp(cineMat * col, 0.0, 1.5);
     float lum = dot(col, vec3(0.2126, 0.7152, 0.0722));
-    vec3 cyanShadow = vec3(-0.012, 0.014, 0.030) * pow(1.0 - clamp(lum, 0.0, 1.0), 2.2);
+    float shadowMask = smoothstep(0.004, 0.08, lum) * pow(1.0 - clamp(lum, 0.0, 1.0), 2.2);
+    vec3 cyanShadow = vec3(-0.004, 0.005, 0.010) * shadowMask;
     col = max(col + cyanShadow, 0.0);
     col = filmicCurve(col, 1.12, 0.005, 0.22);
     float l2 = dot(col, vec3(0.2126, 0.7152, 0.0722));

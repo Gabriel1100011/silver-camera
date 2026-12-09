@@ -104,6 +104,14 @@ object FilmPhotoExporter {
             ExifInterface.ORIENTATION_ROTATE_270 -> matrix.postRotate(270f)
             ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.postScale(-1f, 1f)
             ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.postScale(1f, -1f)
+            ExifInterface.ORIENTATION_TRANSPOSE -> {
+                matrix.postRotate(90f)
+                matrix.postScale(-1f, 1f)
+            }
+            ExifInterface.ORIENTATION_TRANSVERSE -> {
+                matrix.postRotate(270f)
+                matrix.postScale(-1f, 1f)
+            }
         }
         if (isFrontFacing) {
             matrix.postScale(-1f, 1f)
@@ -239,9 +247,9 @@ object FilmPhotoExporter {
                 GlProgramHelper.drawFullscreenQuad(quadBuffer)
             }
 
-            // Pass 4: Final film composite (with EXPORT_FLIP_VERT so glReadPixels is upright)
+            // Pass 4: Final film composite (GLUtils.texImage2D + glReadPixels already preserve upright rows with FULLSCREEN_VERT)
             compositeProgram = GlProgramHelper.linkProgram(
-                FilmShaderSources.EXPORT_FLIP_VERT,
+                FilmShaderSources.FULLSCREEN_VERT,
                 FilmShaderSources.filmCompositeFragment(isExternalOes = false, applyCropMask = false),
             )
             GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
