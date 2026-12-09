@@ -1,5 +1,6 @@
 package com.silver.camera
 
+import com.silver.camera.gl.FilmShaderSources
 import com.silver.camera.model.AwbTarget
 import com.silver.camera.model.BwLightFilter
 import com.silver.camera.model.FilmStock
@@ -45,5 +46,24 @@ class FilmStockConfigTest {
         assertEquals("1/8", stops.last().label)
         assertEquals("1/125", ShutterSpeedTable.formatShutterSpeed(8_000_000L))
         assertEquals("1\"", ShutterSpeedTable.formatShutterSpeed(1_000_000_000L))
+    }
+
+    @Test
+    fun `color 200D shader includes PV2012 curves and HSL mixer in preview and export`() {
+        val previewShader = FilmShaderSources.filmCompositeFragment(
+            isExternalOes = true,
+            applyCropMask = true,
+        )
+        val exportShader = FilmShaderSources.filmCompositeFragment(
+            isExternalOes = false,
+            applyCropMask = false,
+        )
+        listOf(previewShader, exportShader).forEach { src ->
+            assertTrue(src.contains("color200MasterCurve"))
+            assertTrue(src.contains("color200RedCurve"))
+            assertTrue(src.contains("color200GreenCurve"))
+            assertTrue(src.contains("color200BlueCurve"))
+            assertTrue(src.contains("applyColor200Hsl"))
+        }
     }
 }

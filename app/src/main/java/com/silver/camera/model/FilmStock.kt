@@ -32,7 +32,7 @@ enum class FilmStock(
         awbTarget = AwbTarget.DAYLIGHT_5500K,
         boxIso = 200,
         halationStrength = 0.0f,
-        grainStrength = 0.042f,
+        grainStrength = 0.046f,
         accentColorArgb = 0xFFE8B84BL,
         supportsBwFilters = false,
         shaderId = 0,

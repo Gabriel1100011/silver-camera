@@ -152,24 +152,166 @@ vec3 filmicCurve(vec3 x, float contrast, float toe, float shoulder) {
     return c / (c + shoulder) * (1.0 + shoulder);
 }
 
-vec3 applyColor200(vec3 lin) {
-    // Kodak Gold 200 inspired warm matrix: golden highlights, rich olive greens, clean sky blues
-    mat3 goldMat = mat3(
-        1.06,  0.03, -0.02,
-        0.04,  0.99,  0.01,
-       -0.06, -0.02,  0.92
+float evalPchipSegment(float x, float x0, float y0, float m0, float x1, float y1, float m1) {
+    float h = x1 - x0;
+    float t = clamp((x - x0) / h, 0.0, 1.0);
+    float t2 = t * t;
+    float t3 = t2 * t;
+    float h00 = 2.0 * t3 - 3.0 * t2 + 1.0;
+    float h10 = t3 - 2.0 * t2 + t;
+    float h01 = -2.0 * t3 + 3.0 * t2;
+    float h11 = t3 - t2;
+    return clamp(h00 * y0 + h10 * h * m0 + h01 * y1 + h11 * h * m1, 0.0, 1.0);
+}
+
+float color200MasterCurve(float x) {
+    // ToneCurvePV2012: (0,0), (16,8), (52,48), (100,127), (151,188), (205,223), (255,249)
+    if (x <= 0.0627451) return evalPchipSegment(x, 0.0, 0.0, 0.5000, 0.0627451, 0.0313725, 0.6577);
+    if (x <= 0.2039216) return evalPchipSegment(x, 0.0627451, 0.0313725, 0.6577, 0.2039216, 0.1882353, 1.3145);
+    if (x <= 0.3921569) return evalPchipSegment(x, 0.2039216, 0.1882353, 1.3145, 0.3921569, 0.4980392, 1.3876);
+    if (x <= 0.5921569) return evalPchipSegment(x, 0.3921569, 0.4980392, 1.3876, 0.5921569, 0.7372549, 0.8431);
+    if (x <= 0.8039216) return evalPchipSegment(x, 0.5921569, 0.7372549, 0.8431, 0.8039216, 0.8745098, 0.5762);
+    return evalPchipSegment(x, 0.8039216, 0.8745098, 0.5762, 1.0, 0.9764706, 0.5200);
+}
+
+float color200RedCurve(float x) {
+    // ToneCurvePV2012Red: (0,0), (20,0), (57,39), (90,81), (162,154), (255,255)
+    if (x <= 0.0784314) return 0.0;
+    if (x <= 0.2235294) return evalPchipSegment(x, 0.0784314, 0.0, 0.0, 0.2235294, 0.1529412, 1.1552);
+    if (x <= 0.3529412) return evalPchipSegment(x, 0.2235294, 0.1529412, 1.1552, 0.3529412, 0.3176471, 1.1447);
+    if (x <= 0.6352941) return evalPchipSegment(x, 0.3529412, 0.3176471, 1.1447, 0.6352941, 0.6039216, 1.0472);
+    return evalPchipSegment(x, 0.6352941, 0.6039216, 1.0472, 1.0, 1.0, 1.0860);
+}
+
+float color200GreenCurve(float x) {
+    // ToneCurvePV2012Green: (0,0), (7,0), (44,38), (155,148), (255,255)
+    if (x <= 0.0274510) return 0.0;
+    if (x <= 0.1725490) return evalPchipSegment(x, 0.0274510, 0.0, 0.0, 0.1725490, 0.1490196, 1.0117);
+    if (x <= 0.6078431) return evalPchipSegment(x, 0.1725490, 0.1490196, 1.0117, 0.6078431, 0.5803922, 1.0297);
+    return evalPchipSegment(x, 0.6078431, 0.5803922, 1.0297, 1.0, 1.0, 1.0700);
+}
+
+float color200BlueCurve(float x) {
+    // ToneCurvePV2012Blue: (0,0), (44,36), (100,84), (212,206), (255,255)
+    if (x <= 0.1725490) return evalPchipSegment(x, 0.0, 0.0, 0.8182, 0.1725490, 0.1411765, 0.8364);
+    if (x <= 0.3921569) return evalPchipSegment(x, 0.1725490, 0.1411765, 0.8364, 0.3921569, 0.3294118, 0.9468);
+    if (x <= 0.8313725) return evalPchipSegment(x, 0.3921569, 0.3294118, 0.9468, 0.8313725, 0.8078431, 1.1176);
+    return evalPchipSegment(x, 0.8313725, 0.8078431, 1.1176, 1.0, 1.0, 1.1395);
+}
+
+vec3 rgbToHsl(vec3 c) {
+    float maxC = max(c.r, max(c.g, c.b));
+    float minC = min(c.r, min(c.g, c.b));
+    float d = maxC - minC;
+    float l = 0.5 * (maxC + minC);
+    float s = (d < 0.0001) ? 0.0 : d / max(1.0 - abs(2.0 * l - 1.0), 0.0001);
+    float h = 0.0;
+    if (d >= 0.0001) {
+        if (maxC == c.r) {
+            h = (c.g - c.b) / d + (c.g < c.b ? 6.0 : 0.0);
+        } else if (maxC == c.g) {
+            h = (c.b - c.r) / d + 2.0;
+        } else {
+            h = (c.r - c.g) / d + 4.0;
+        }
+        h /= 6.0;
+    }
+    return vec3(h, clamp(s, 0.0, 1.0), clamp(l, 0.0, 1.0));
+}
+
+float hue2rgb(float p, float q, float t) {
+    float tt = fract(t);
+    if (tt < 1.0 / 6.0) return p + (q - p) * 6.0 * tt;
+    if (tt < 0.5) return q;
+    if (tt < 2.0 / 3.0) return p + (q - p) * (2.0 / 3.0 - tt) * 6.0;
+    return p;
+}
+
+vec3 hslToRgb(vec3 hsl) {
+    float h = hsl.x;
+    float s = clamp(hsl.y, 0.0, 1.0);
+    float l = clamp(hsl.z, 0.0, 1.0);
+    if (s < 0.0001) return vec3(l);
+    float q = (l < 0.5) ? (l * (1.0 + s)) : (l + s - l * s);
+    float p = 2.0 * l - q;
+    return vec3(
+        hue2rgb(p, q, h + 1.0 / 3.0),
+        hue2rgb(p, q, h),
+        hue2rgb(p, q, h - 1.0 / 3.0)
     );
-    vec3 col = clamp(goldMat * lin, 0.0, 1.5);
-    float lum = dot(col, vec3(0.2126, 0.7152, 0.0722));
-    // Warm golden highlight lift & gentle cool-amber deep shadow toe
-    vec3 shadowSplit = vec3(0.006, 0.008, 0.014) * pow(1.0 - clamp(lum, 0.0, 1.0), 2.5);
-    vec3 highlightGold = vec3(0.038, 0.020, -0.010) * smoothstep(0.32, 0.92, lum);
-    col = col + shadowSplit + highlightGold;
-    col = filmicCurve(col, 1.08, 0.009, 0.24);
-    // Gentle midtone vibrance
-    float l2 = dot(col, vec3(0.2126, 0.7152, 0.0722));
-    col = mix(vec3(l2), col, 1.12);
-    return clamp(col, 0.0, 1.0);
+}
+
+float hueBandWeight(float h, float center, float halfWidth) {
+    float diff = abs(h - center);
+    diff = min(diff, 1.0 - diff);
+    float t = clamp(1.0 - diff / halfWidth, 0.0, 1.0);
+    return t * t * (3.0 - 2.0 * t);
+}
+
+vec3 applyColor200Hsl(vec3 srgb) {
+    vec3 hsl = rgbToHsl(srgb);
+    float origH = hsl.x;
+    float origSat = hsl.y;
+    if (origSat < 0.01) return srgb;
+
+    float satMask = smoothstep(0.05, 0.30, origSat);
+    float wYellow = hueBandWeight(origH, 0.1667, 0.11);
+    float wGreen  = hueBandWeight(origH, 0.3333, 0.12);
+    float wAqua   = hueBandWeight(origH, 0.5000, 0.12);
+    float wBlue   = hueBandWeight(origH, 0.6389, 0.14);
+
+    // Yellow: Hue -17, Sat -20, Lum +20
+    hsl.x -= 0.0142 * wYellow;
+    hsl.y *= (1.0 - 0.20 * wYellow);
+    hsl.z += 0.055 * wYellow * satMask;
+
+    // Green: Sat -10
+    hsl.y *= (1.0 - 0.10 * wGreen);
+
+    // Aqua: Sat +17
+    hsl.y *= (1.0 + 0.17 * wAqua);
+
+    // Blue: Hue -20, Sat +46, Lum +45
+    hsl.x -= 0.0250 * wBlue;
+    hsl.y *= (1.0 + 0.46 * wBlue);
+    hsl.z += 0.125 * wBlue * satMask;
+
+    hsl.x = fract(hsl.x);
+    hsl.y = clamp(hsl.y, 0.0, 1.0);
+    hsl.z = clamp(hsl.z, 0.0, 1.0);
+    return hslToRgb(hsl);
+}
+
+float softHighlightRolloff(float v) {
+    return (v > 0.85) ? (0.85 + 0.15 * tanh((v - 0.85) / 0.35)) : v;
+}
+
+vec3 applyColor200(vec3 lin) {
+    // Color 200D (Lightroom PV2012 reference): Exposure +0.40 EV with soft highlight rolloff
+    vec3 exposed = lin * 1.3195079;
+    exposed = vec3(
+        softHighlightRolloff(exposed.r),
+        softHighlightRolloff(exposed.g),
+        softHighlightRolloff(exposed.b)
+    );
+
+    // Perceptual sRGB space for Contrast -100 + PV2012 Master & RGB curves + HSL mixer
+    vec3 s = pow(clamp(exposed, 0.0, 1.0), vec3(1.0 / 2.2));
+    s = clamp(s + 0.068 * sin(6.2831853 * s), 0.0, 1.0);
+
+    s = vec3(
+        color200MasterCurve(s.r),
+        color200MasterCurve(s.g),
+        color200MasterCurve(s.b)
+    );
+    s = vec3(
+        color200RedCurve(s.r),
+        color200GreenCurve(s.g),
+        color200BlueCurve(s.b)
+    );
+    s = applyColor200Hsl(s);
+
+    return pow(clamp(s, 0.0, 1.0), vec3(2.2));
 }
 
 vec3 applyColorNight800T(vec3 lin, vec2 uv) {
@@ -238,10 +380,11 @@ $cropCheck
     vec2 cropLocalUv = (vTexCoord - uCropRect.xy) / cropSpan;
     float cropAspect = (cropSpan.x * max(uFrameSize.x, 1.0)) / (cropSpan.y * max(uFrameSize.y, 1.0));
 
-    // Resolution-normalized film grain (~1400 silver grains along short edge)
+    // Resolution-normalized film grain (finer 1850 grid for Color 200D GrainSize=0, 1400 for 800T/400)
+    float grainBase = (uFilmId == 0) ? 1850.0 : 1400.0;
     vec2 grainGrid = (cropAspect >= 1.0)
-        ? vec2(1400.0 * cropAspect, 1400.0)
-        : vec2(1400.0, 1400.0 / max(cropAspect, 0.1));
+        ? vec2(grainBase * cropAspect, grainBase)
+        : vec2(grainBase, grainBase / max(cropAspect, 0.1));
     vec2 grainCell = floor(cropLocalUv * grainGrid);
     float n1 = hash12(grainCell + uGrainSeed * 17.31);
     float n2 = hash12(grainCell * 1.37 + uGrainSeed * 43.17);
@@ -262,10 +405,12 @@ $cropCheck
         );
     }
 
-    // Gentle optical corner vignette inside the cropped frame
+    // Optical corner vignette inside the cropped frame (PostCropVignetteAmount -16 for Color 200D)
     vec2 centered = cropLocalUv - 0.5;
     float distSq = dot(centered, centered);
-    float vignette = 1.0 - smoothstep(0.18, 0.62, distSq) * 0.075;
+    float vignette = (uFilmId == 0)
+        ? (1.0 - smoothstep(0.08, 0.58, distSq) * 0.15)
+        : (1.0 - smoothstep(0.18, 0.62, distSq) * 0.075);
     outSrgb *= vignette;
 
     fragColor = vec4(clamp(outSrgb, 0.0, 1.0), 1.0);
