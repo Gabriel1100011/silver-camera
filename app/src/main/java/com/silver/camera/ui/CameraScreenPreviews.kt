@@ -103,6 +103,39 @@ fun PreviewGrainDrawer() {
     }
 }
 
+@Preview(showBackground = true, backgroundColor = 0xFF000000, widthDp = 412, heightDp = 915)
+@Composable
+fun PreviewTopMenuOpen() {
+    SilverCameraTheme {
+        PreviewCameraHost(
+            CameraUiState(
+                filmStock = FilmStock.PAN_400,
+                bwFilter = BwLightFilter.ORANGE,
+                activeDrawer = ActiveDrawer.TOP_MENU,
+                isAeAfLocked = true,
+                isCustomGrain = true,
+                focalLengthMm = 35f,
+            ),
+        )
+    }
+}
+
+@Preview(showBackground = true, backgroundColor = 0xFF000000, widthDp = 412, heightDp = 915)
+@Composable
+fun PreviewLandscapeButtons() {
+    SilverCameraTheme {
+        PreviewCameraHost(
+            CameraUiState(
+                filmStock = FilmStock.COLOR_200,
+                whiteBalanceMode = WhiteBalanceMode.CUSTOM,
+                customWbKelvin = 4300,
+                focalLengthMm = 35f,
+                iconRotationDegrees = 90f,
+            ),
+        )
+    }
+}
+
 @Composable
 private fun PreviewCameraHost(state: CameraUiState) {
     CameraScreen(

@@ -68,7 +68,6 @@ fun FloatingControlDrawers(
     uiState: CameraUiState,
     onSelectFilm: (FilmStock) -> Unit,
     onSelectBwFilter: (BwLightFilter) -> Unit,
-    onSelectAspectFrame: (AspectFrame) -> Unit,
     onSelectExposureMode: (ExposureMode) -> Unit,
     onEvChanged: (Float) -> Unit,
     onShutterStopSelected: (ShutterSpeedStop) -> Unit,
@@ -96,7 +95,8 @@ fun FloatingControlDrawers(
             .padding(horizontal = 16.dp),
     ) { drawer ->
         when (drawer) {
-            ActiveDrawer.NONE -> Spacer(modifier = Modifier.height(0.dp))
+            ActiveDrawer.NONE,
+            ActiveDrawer.TOP_MENU -> Spacer(modifier = Modifier.height(0.dp))
 
             ActiveDrawer.FILM -> FilmDrawer(
                 selectedStock = uiState.filmStock,
@@ -137,13 +137,6 @@ fun FloatingControlDrawers(
                 accentColor = filmAccent,
                 onFocalLengthDragged = onFocalLengthDragged,
                 onPrimeSelected = onPrimeSelected,
-            )
-
-            ActiveDrawer.FRAME -> FrameDrawer(
-                selectedFrame = uiState.aspectFrame,
-                accentColor = filmAccent,
-                iconRotationDegrees = uiState.iconRotationDegrees,
-                onSelectAspectFrame = onSelectAspectFrame,
             )
         }
     }
@@ -598,59 +591,6 @@ private fun ZoomDrawer(
                             style = MaterialTheme.typography.labelMedium,
                             color = if (isNearPrime) accentColor else SilverColors.GlassTextSecondary,
                         )
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun FrameDrawer(
-    selectedFrame: AspectFrame,
-    accentColor: Color,
-    iconRotationDegrees: Float,
-    onSelectAspectFrame: (AspectFrame) -> Unit,
-) {
-    LiquidGlassPanel(
-        accentColor = accentColor,
-        accentStrength = 0.16f,
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            AspectFrame.entries.forEach { frame ->
-                val isSelected = frame == selectedFrame
-                LiquidGlassPill(
-                    onClick = { onSelectAspectFrame(frame) },
-                    accentColor = accentColor,
-                    isActive = isSelected,
-                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
-                    modifier = Modifier.weight(1f),
-                ) {
-                    RotatingContent(rotationDegrees = iconRotationDegrees) {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            val boxW = 14.dp
-                            val boxH = (14f / (frame.shortSide / frame.longSide)).coerceIn(10f, 22f).dp
-                            Box(
-                                modifier = Modifier
-                                    .size(width = boxW, height = boxH)
-                                    .border(
-                                        width = 1.2.dp,
-                                        color = if (isSelected) accentColor else SilverColors.GlassTextSecondary,
-                                        shape = RoundedCornerShape(2.dp),
-                                    ),
-                            )
-                            Text(
-                                text = frame.label,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (isSelected) SilverColors.GlassTextPrimary else SilverColors.GlassTextSecondary,
-                            )
-                        }
                     }
                 }
             }

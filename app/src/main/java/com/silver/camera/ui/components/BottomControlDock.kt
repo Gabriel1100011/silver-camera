@@ -62,6 +62,13 @@ fun BottomControlDock(
     modifier: Modifier = Modifier,
 ) {
     val filmAccent = Color(uiState.filmStock.accentColorArgb)
+    val isLandscape = isLandscapeOrientation(uiState.iconRotationDegrees)
+    val pillPadding = if (isLandscape) {
+        PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+    } else {
+        PaddingValues(horizontal = 13.dp, vertical = 7.dp)
+    }
+    val pillRowSpacing = if (isLandscape) 12.dp else 8.dp
 
     Column(
         modifier = modifier
@@ -73,16 +80,17 @@ fun BottomControlDock(
     ) {
         // Row 1: Minimal floating trigger pills
         Row(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(pillRowSpacing),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             // Film Stock Chip
-            LiquidGlassPill(
-                onClick = { onToggleDrawer(ActiveDrawer.FILM) },
-                accentColor = filmAccent,
-                isActive = uiState.activeDrawer == ActiveDrawer.FILM,
-            ) {
-                RotatingContent(rotationDegrees = uiState.iconRotationDegrees) {
+            RotatingLayout(rotationDegrees = uiState.iconRotationDegrees) {
+                LiquidGlassPill(
+                    onClick = { onToggleDrawer(ActiveDrawer.FILM) },
+                    accentColor = filmAccent,
+                    isActive = uiState.activeDrawer == ActiveDrawer.FILM,
+                    contentPadding = pillPadding,
+                ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -111,18 +119,19 @@ fun BottomControlDock(
             }
 
             // 35mm-equiv Zoom Chip (tap to expand drawer OR swipe directly to zoom)
-            LiquidGlassPill(
-                onClick = { onToggleDrawer(ActiveDrawer.ZOOM) },
-                accentColor = filmAccent,
-                isActive = uiState.activeDrawer == ActiveDrawer.ZOOM,
-                modifier = Modifier.pointerInput(Unit) {
-                    detectHorizontalDragGestures { change, dragAmount ->
-                        change.consume()
-                        onQuickSwipeZoom(dragAmount)
-                    }
-                },
-            ) {
-                RotatingContent(rotationDegrees = uiState.iconRotationDegrees) {
+            RotatingLayout(rotationDegrees = uiState.iconRotationDegrees) {
+                LiquidGlassPill(
+                    onClick = { onToggleDrawer(ActiveDrawer.ZOOM) },
+                    accentColor = filmAccent,
+                    isActive = uiState.activeDrawer == ActiveDrawer.ZOOM,
+                    contentPadding = pillPadding,
+                    modifier = Modifier.pointerInput(Unit) {
+                        detectHorizontalDragGestures { change, dragAmount ->
+                            change.consume()
+                            onQuickSwipeZoom(dragAmount)
+                        }
+                    },
+                ) {
                     Text(
                         text = FocalLengthMath.formatFocalLength(uiState.focalLengthMm),
                         style = MaterialTheme.typography.labelLarge,
@@ -147,13 +156,14 @@ fun BottomControlDock(
                 ExposureLimitState.UNDEREXPOSED -> SilverColors.WarningAmber
                 ExposureLimitState.OVEREXPOSED -> SilverColors.AlertCrimson
             }
-            LiquidGlassPill(
-                onClick = { onToggleDrawer(ActiveDrawer.EXPOSURE) },
-                accentColor = exposureAccent,
-                isActive = uiState.activeDrawer == ActiveDrawer.EXPOSURE ||
-                    uiState.exposureLimitState != ExposureLimitState.OPTIMAL,
-            ) {
-                RotatingContent(rotationDegrees = uiState.iconRotationDegrees) {
+            RotatingLayout(rotationDegrees = uiState.iconRotationDegrees) {
+                LiquidGlassPill(
+                    onClick = { onToggleDrawer(ActiveDrawer.EXPOSURE) },
+                    accentColor = exposureAccent,
+                    isActive = uiState.activeDrawer == ActiveDrawer.EXPOSURE ||
+                        uiState.exposureLimitState != ExposureLimitState.OPTIMAL,
+                    contentPadding = pillPadding,
+                ) {
                     Text(
                         text = exposureLabel,
                         style = MaterialTheme.typography.labelLarge,
@@ -170,12 +180,13 @@ fun BottomControlDock(
             }
             val wbActive = uiState.activeDrawer == ActiveDrawer.WHITE_BALANCE ||
                 uiState.whiteBalanceMode != WhiteBalanceMode.FILM
-            LiquidGlassPill(
-                onClick = { onToggleDrawer(ActiveDrawer.WHITE_BALANCE) },
-                accentColor = filmAccent,
-                isActive = wbActive,
-            ) {
-                RotatingContent(rotationDegrees = uiState.iconRotationDegrees) {
+            RotatingLayout(rotationDegrees = uiState.iconRotationDegrees) {
+                LiquidGlassPill(
+                    onClick = { onToggleDrawer(ActiveDrawer.WHITE_BALANCE) },
+                    accentColor = filmAccent,
+                    isActive = wbActive,
+                    contentPadding = pillPadding,
+                ) {
                     Text(
                         text = wbLabel,
                         style = MaterialTheme.typography.labelLarge,

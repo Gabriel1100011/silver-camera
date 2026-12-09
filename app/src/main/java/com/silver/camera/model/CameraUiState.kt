@@ -31,7 +31,7 @@ enum class ActiveDrawer {
     WHITE_BALANCE,
     GRAIN,
     ZOOM,
-    FRAME,
+    TOP_MENU,
 }
 
 enum class LensFacing {
