@@ -175,6 +175,7 @@ object FilmPhotoExporter {
         }
 
         var sourceTex = 0
+        var customLutTex = 0
         var fboA: FboTarget? = null
         var fboB: FboTarget? = null
         var extractProgram = 0
@@ -194,8 +195,7 @@ object FilmPhotoExporter {
             GLUtils.texImage2D(GLES30.GL_TEXTURE_2D, 0, inputBitmap, 0)
             GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, 0)
 
-            val stock = config.filmStock
-            if (stock == FilmStock.COLOR_NIGHT_800T) {
+            if (config.halationStrength > 0.001f) {
                 val quarterW = (w / 4).coerceAtLeast(32)
                 val quarterH = (h / 4).coerceAtLeast(32)
                 fboA = GlProgramHelper.createFboTarget(quarterW, quarterH)
@@ -264,7 +264,65 @@ object FilmPhotoExporter {
             GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, fboA?.texId ?: 0)
             GLES30.glUniform1i(GLES30.glGetUniformLocation(compositeProgram, "uHalationTex"), 1)
 
-            GLES30.glUniform1i(GLES30.glGetUniformLocation(compositeProgram, "uFilmId"), stock.shaderId)
+            val lutIds = IntArray(1)
+            GLES30.glGenTextures(1, lutIds, 0)
+            customLutTex = lutIds[0]
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_3D, customLutTex)
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_3D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_LINEAR)
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_3D, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_LINEAR)
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_3D, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_CLAMP_TO_EDGE)
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_3D, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_CLAMP_TO_EDGE)
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_3D, GLES30.GL_TEXTURE_WRAP_R, GLES30.GL_CLAMP_TO_EDGE)
+            GLES30.glPixelStorei(GLES30.GL_UNPACK_ALIGNMENT, 1)
+            val lutBytes = config.customLutBytes
+            if (lutBytes != null) {
+                val lutBuf = ByteBuffer.allocateDirect(lutBytes.size).apply {
+                    put(lutBytes)
+                    position(0)
+                }
+                GLES30.glTexImage3D(
+                    GLES30.GL_TEXTURE_3D,
+                    0,
+                    GLES30.GL_RGB8,
+                    DngLutGenerator.LUT_SIZE,
+                    DngLutGenerator.LUT_SIZE,
+                    DngLutGenerator.LUT_SIZE,
+                    0,
+                    GLES30.GL_RGB,
+                    GLES30.GL_UNSIGNED_BYTE,
+                    lutBuf,
+                )
+            } else {
+                val neutralBuf = ByteBuffer.allocateDirect(3).apply {
+                    put(byteArrayOf(0, 0, 0))
+                    position(0)
+                }
+                GLES30.glTexImage3D(
+                    GLES30.GL_TEXTURE_3D,
+                    0,
+                    GLES30.GL_RGB8,
+                    1,
+                    1,
+                    1,
+                    0,
+                    GLES30.GL_RGB,
+                    GLES30.GL_UNSIGNED_BYTE,
+                    neutralBuf,
+                )
+            }
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE3)
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_3D, customLutTex)
+            GLES30.glUniform1i(GLES30.glGetUniformLocation(compositeProgram, "uCustomLutTex"), 3)
+
+            GLES30.glUniform1i(GLES30.glGetUniformLocation(compositeProgram, "uFilmId"), config.shaderId)
+            GLES30.glUniform1i(
+                GLES30.glGetUniformLocation(compositeProgram, "uCustomIsBw"),
+                if (config.customIsBw) 1 else 0,
+            )
+            GLES30.glUniform1i(
+                GLES30.glGetUniformLocation(compositeProgram, "uUseBwFilterOverride"),
+                if (config.useBwFilterOverride) 1 else 0,
+            )
             GLES30.glUniform3f(
                 GLES30.glGetUniformLocation(compositeProgram, "uBwFilterWeights"),
                 config.bwFilter.redWeight,
@@ -273,7 +331,7 @@ object FilmPhotoExporter {
             )
             GLES30.glUniform1f(
                 GLES30.glGetUniformLocation(compositeProgram, "uHalationStrength"),
-                stock.halationStrength,
+                config.halationStrength,
             )
             GLES30.glUniform1f(
                 GLES30.glGetUniformLocation(compositeProgram, "uGrainStrength"),
@@ -286,6 +344,14 @@ object FilmPhotoExporter {
             GLES30.glUniform1f(
                 GLES30.glGetUniformLocation(compositeProgram, "uFallbackWbShift"),
                 config.fallbackWbShift,
+            )
+            GLES30.glUniform1f(
+                GLES30.glGetUniformLocation(compositeProgram, "uVignetteStrength"),
+                config.vignetteStrength,
+            )
+            GLES30.glUniform1f(
+                GLES30.glGetUniformLocation(compositeProgram, "uVignetteStart"),
+                config.vignetteStart,
             )
             GLES30.glUniform4f(
                 GLES30.glGetUniformLocation(compositeProgram, "uCropRect"),
@@ -314,6 +380,7 @@ object FilmPhotoExporter {
             }
         } finally {
             if (sourceTex != 0) GLES30.glDeleteTextures(1, intArrayOf(sourceTex), 0)
+            if (customLutTex != 0) GLES30.glDeleteTextures(1, intArrayOf(customLutTex), 0)
             GlProgramHelper.deleteFboTarget(fboA)
             GlProgramHelper.deleteFboTarget(fboB)
             if (extractProgram != 0) GLES30.glDeleteProgram(extractProgram)

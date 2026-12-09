@@ -19,6 +19,7 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.util.Log
 import android.view.Surface
+import com.silver.camera.model.AwbTarget
 import com.silver.camera.model.CameraCapabilities
 import com.silver.camera.model.ExposureLimitState
 import com.silver.camera.model.ExposureMode
@@ -43,6 +44,8 @@ data class CameraSettingsSnapshot(
     val lensFacing: LensFacing = LensFacing.BACK,
     val whiteBalanceMode: WhiteBalanceMode = WhiteBalanceMode.FILM,
     val customWbKelvin: Int = WhiteBalanceMath.DAYLIGHT_ANCHOR_KELVIN,
+    val fixedKelvinOverride: Int? = null,
+    val awbTargetOverride: AwbTarget? = null,
 )
 
 data class CapturedPhotoData(
@@ -470,6 +473,8 @@ class Camera2Controller(
             wbMode = cfg.whiteBalanceMode,
             customKelvin = cfg.customWbKelvin,
             availableAwbModes = info.availableAwbModes,
+            fixedKelvinOverride = cfg.fixedKelvinOverride,
+            awbTargetOverride = cfg.awbTargetOverride,
         )
         onFallbackWbChanged(wbResult.fallbackShaderShift)
 

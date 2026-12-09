@@ -14,6 +14,7 @@ import android.util.Log
 import android.view.TextureView
 import com.silver.camera.model.AspectCropMath
 import com.silver.camera.model.FilmStock
+import java.nio.ByteBuffer
 import java.nio.FloatBuffer
 import kotlin.math.min
 
@@ -45,6 +46,8 @@ class FilmPreviewRenderer(
     private var surfaceHeight: Int = 0
 
     private var oesTextureId: Int = 0
+    private var customLutTexId: Int = 0
+    private var uploadedLutVersion: Long = -1L
     private var cameraSurfaceTexture: SurfaceTexture? = null
     private val texMatrix = FloatArray(16)
     private var frameCounter: Int = 0
@@ -189,6 +192,34 @@ class FilmPreviewRenderer(
         )
         GLES30.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, 0)
 
+        val lutIds = IntArray(1)
+        GLES30.glGenTextures(1, lutIds, 0)
+        customLutTexId = lutIds[0]
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_3D, customLutTexId)
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_3D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_LINEAR)
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_3D, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_LINEAR)
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_3D, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_CLAMP_TO_EDGE)
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_3D, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_CLAMP_TO_EDGE)
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_3D, GLES30.GL_TEXTURE_WRAP_R, GLES30.GL_CLAMP_TO_EDGE)
+        val neutralPixel = ByteBuffer.allocateDirect(3).apply {
+            put(byteArrayOf(0, 0, 0))
+            position(0)
+        }
+        GLES30.glPixelStorei(GLES30.GL_UNPACK_ALIGNMENT, 1)
+        GLES30.glTexImage3D(
+            GLES30.GL_TEXTURE_3D,
+            0,
+            GLES30.GL_RGB8,
+            1,
+            1,
+            1,
+            0,
+            GLES30.GL_RGB,
+            GLES30.GL_UNSIGNED_BYTE,
+            neutralPixel,
+        )
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_3D, 0)
+
         resizeHalationFbos(width, height)
 
         val camSt = SurfaceTexture(oesTextureId).apply {
@@ -300,8 +331,8 @@ class FilmPreviewRenderer(
             }
         }
 
-        // Passes 1-3: Multi-pass CineStill 800T halation
-        if (stock == FilmStock.COLOR_NIGHT_800T && fboA != null && fboB != null &&
+        // Passes 1-3: Multi-pass anti-remjet halation whenever enabled for the active film style
+        if (currentCfg.halationStrength > 0.001f && fboA != null && fboB != null &&
             extractProgram != 0 && blurProgram != 0
         ) {
             // Pass 1: Bright highlight extract into fboA
@@ -367,6 +398,33 @@ class FilmPreviewRenderer(
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, ambA?.texId ?: 0)
         GLES30.glUniform1i(GLES30.glGetUniformLocation(compositeProgram, "uAmbientTex"), 2)
 
+        val lutBytes = currentCfg.customLutBytes
+        if (lutBytes != null && currentCfg.customLutVersion != uploadedLutVersion && customLutTexId != 0) {
+            val lutBuf = ByteBuffer.allocateDirect(lutBytes.size).apply {
+                put(lutBytes)
+                position(0)
+            }
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_3D, customLutTexId)
+            GLES30.glPixelStorei(GLES30.GL_UNPACK_ALIGNMENT, 1)
+            GLES30.glTexImage3D(
+                GLES30.GL_TEXTURE_3D,
+                0,
+                GLES30.GL_RGB8,
+                DngLutGenerator.LUT_SIZE,
+                DngLutGenerator.LUT_SIZE,
+                DngLutGenerator.LUT_SIZE,
+                0,
+                GLES30.GL_RGB,
+                GLES30.GL_UNSIGNED_BYTE,
+                lutBuf,
+            )
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_3D, 0)
+            uploadedLutVersion = currentCfg.customLutVersion
+        }
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE3)
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_3D, customLutTexId)
+        GLES30.glUniform1i(GLES30.glGetUniformLocation(compositeProgram, "uCustomLutTex"), 3)
+
         GLES30.glUniformMatrix4fv(
             GLES30.glGetUniformLocation(compositeProgram, "uTexMatrix"),
             1,
@@ -374,7 +432,15 @@ class FilmPreviewRenderer(
             texMatrix,
             0,
         )
-        GLES30.glUniform1i(GLES30.glGetUniformLocation(compositeProgram, "uFilmId"), stock.shaderId)
+        GLES30.glUniform1i(GLES30.glGetUniformLocation(compositeProgram, "uFilmId"), currentCfg.shaderId)
+        GLES30.glUniform1i(
+            GLES30.glGetUniformLocation(compositeProgram, "uCustomIsBw"),
+            if (currentCfg.customIsBw) 1 else 0,
+        )
+        GLES30.glUniform1i(
+            GLES30.glGetUniformLocation(compositeProgram, "uUseBwFilterOverride"),
+            if (currentCfg.useBwFilterOverride) 1 else 0,
+        )
         GLES30.glUniform3f(
             GLES30.glGetUniformLocation(compositeProgram, "uBwFilterWeights"),
             currentCfg.bwFilter.redWeight,
@@ -383,7 +449,7 @@ class FilmPreviewRenderer(
         )
         GLES30.glUniform1f(
             GLES30.glGetUniformLocation(compositeProgram, "uHalationStrength"),
-            stock.halationStrength,
+            currentCfg.halationStrength,
         )
         GLES30.glUniform1f(
             GLES30.glGetUniformLocation(compositeProgram, "uGrainStrength"),
@@ -396,6 +462,14 @@ class FilmPreviewRenderer(
         GLES30.glUniform1f(
             GLES30.glGetUniformLocation(compositeProgram, "uFallbackWbShift"),
             currentCfg.fallbackWbShift,
+        )
+        GLES30.glUniform1f(
+            GLES30.glGetUniformLocation(compositeProgram, "uVignetteStrength"),
+            currentCfg.vignetteStrength,
+        )
+        GLES30.glUniform1f(
+            GLES30.glGetUniformLocation(compositeProgram, "uVignetteStart"),
+            currentCfg.vignetteStart,
         )
 
         val screenAspect = surfaceWidth.toFloat() / surfaceHeight.toFloat().coerceAtLeast(1f)
@@ -446,6 +520,11 @@ class FilmPreviewRenderer(
             GLES30.glDeleteTextures(1, intArrayOf(oesTextureId), 0)
             oesTextureId = 0
         }
+        if (customLutTexId != 0) {
+            GLES30.glDeleteTextures(1, intArrayOf(customLutTexId), 0)
+            customLutTexId = 0
+        }
+        uploadedLutVersion = -1L
         GlProgramHelper.deleteFboTarget(halationFboA)
         GlProgramHelper.deleteFboTarget(halationFboB)
         GlProgramHelper.deleteFboTarget(ambientFboA)

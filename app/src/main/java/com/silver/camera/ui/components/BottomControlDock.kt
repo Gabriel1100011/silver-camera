@@ -61,7 +61,8 @@ fun BottomControlDock(
     onGalleryClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val filmAccent = Color(uiState.filmStock.accentColorArgb)
+    val activePreset = uiState.activeFilmPreset
+    val filmAccent = Color(activePreset.accentColorArgb)
     val isLandscape = isLandscapeOrientation(uiState.iconRotationDegrees)
     val pillPadding = if (isLandscape) {
         PaddingValues(horizontal = 10.dp, vertical = 6.dp)
@@ -102,11 +103,11 @@ fun BottomControlDock(
                                 .background(filmAccent),
                         )
                         Text(
-                            text = uiState.filmStock.shortLabel,
+                            text = activePreset.shortLabel,
                             style = MaterialTheme.typography.labelLarge,
                             color = SilverColors.GlassTextPrimary,
                         )
-                        if (uiState.filmStock.supportsBwFilters && uiState.bwFilter != BwLightFilter.NONE) {
+                        if (activePreset.supportsBwFilters && uiState.bwFilter != BwLightFilter.NONE) {
                             Box(
                                 modifier = Modifier
                                     .size(7.dp)

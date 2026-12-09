@@ -35,6 +35,14 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private val dngPickerLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            viewModel.importDngFromUri(uri)
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
@@ -73,7 +81,16 @@ class MainActivity : ComponentActivity() {
                         onToggleDrawer = viewModel::toggleDrawer,
                         onDismissDrawer = viewModel::dismissDrawer,
                         onSwitchCamera = viewModel::switchCameraLens,
-                        onSelectFilm = viewModel::selectFilmStock,
+                        onSelectFilmPreset = viewModel::selectFilmPreset,
+                        onLongPressFilmPreset = viewModel::openFilterActions,
+                        onImportDngClick = { dngPickerLauncher.launch(arrayOf("*/*")) },
+                        onRestoreBuiltIns = viewModel::restoreHiddenBuiltInStocks,
+                        onToggleHalation = viewModel::toggleHalation,
+                        onDismissFilterDialog = viewModel::dismissFilterDialog,
+                        onSaveNewCustomFilter = viewModel::saveNewCustomFilter,
+                        onUpdateCustomFilter = viewModel::updateCustomFilter,
+                        onDeleteCustomFilter = viewModel::deleteCustomFilter,
+                        onHideBuiltInStock = viewModel::hideBuiltInStock,
                         onSelectBwFilter = viewModel::selectBwFilter,
                         onCycleBwFilter = viewModel::cycleBwFilter,
                         onSelectAspectFrame = viewModel::selectAspectFrame,

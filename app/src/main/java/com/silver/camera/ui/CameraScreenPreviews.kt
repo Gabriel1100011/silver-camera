@@ -6,8 +6,13 @@ import com.silver.camera.model.ActiveDrawer
 import com.silver.camera.model.AspectFrame
 import com.silver.camera.model.BwLightFilter
 import com.silver.camera.model.CameraUiState
+import com.silver.camera.model.CurvePoint
+import com.silver.camera.model.CustomFilmFilter
+import com.silver.camera.model.CustomWbTarget
+import com.silver.camera.model.DngDevelopRecipe
 import com.silver.camera.model.ExposureMode
 import com.silver.camera.model.FilmStock
+import com.silver.camera.model.FilterDialogState
 import com.silver.camera.model.WhiteBalanceMode
 import com.silver.camera.ui.theme.SilverCameraTheme
 
@@ -136,6 +141,60 @@ fun PreviewLandscapeButtons() {
     }
 }
 
+@Preview(showBackground = true, backgroundColor = 0xFF000000, widthDp = 412, heightDp = 915)
+@Composable
+fun PreviewCustomFilterDialog() {
+    SilverCameraTheme {
+        PreviewCameraHost(
+            CameraUiState(
+                activeDrawer = ActiveDrawer.FILM,
+                filterDialogState = FilterDialogState.CreateFromDng(
+                    sourceFileName = "Portra_400_Warm.dng",
+                    recipe = DngDevelopRecipe(
+                        exposureEv = 0.25f,
+                        contrast = -20f,
+                        temperatureKelvin = 5600,
+                        hslSat = listOf(0f, 10f, -15f, 0f, 0f, 20f, 0f, 0f),
+                        masterCurve = listOf(CurvePoint(0f, 0.03f), CurvePoint(1f, 0.96f)),
+                        vignetteAmount = -18f,
+                        grainAmount = 35f,
+                    ),
+                    suggestedName = "Portra 400 Warm",
+                    suggestedShortLabel = "400",
+                ),
+            ),
+        )
+    }
+}
+
+@Preview(showBackground = true, backgroundColor = 0xFF000000, widthDp = 412, heightDp = 915)
+@Composable
+fun PreviewFilmDrawerWithCustomFilters() {
+    val custom = CustomFilmFilter(
+        id = "custom:demo",
+        displayName = "Portra 400 Warm",
+        shortLabel = "P400",
+        accentColorArgb = 0xFFE98B6BL,
+        wbTarget = CustomWbTarget.DNG_TEMPERATURE,
+        fixedKelvin = 5600,
+        defaultHalation = true,
+        defaultGrainAmount = 0.35f,
+        defaultGrainSize = 0.22f,
+        supportsBwFilters = false,
+        recipe = DngDevelopRecipe(exposureEv = 0.2f),
+    )
+    SilverCameraTheme {
+        PreviewCameraHost(
+            CameraUiState(
+                activeDrawer = ActiveDrawer.FILM,
+                activeFilterId = custom.id,
+                customFilters = listOf(custom),
+                halationEnabled = true,
+            ),
+        )
+    }
+}
+
 @Composable
 private fun PreviewCameraHost(state: CameraUiState) {
     CameraScreen(
@@ -147,7 +206,16 @@ private fun PreviewCameraHost(state: CameraUiState) {
         onToggleDrawer = {},
         onDismissDrawer = {},
         onSwitchCamera = {},
-        onSelectFilm = {},
+        onSelectFilmPreset = {},
+        onLongPressFilmPreset = {},
+        onImportDngClick = {},
+        onRestoreBuiltIns = {},
+        onToggleHalation = {},
+        onDismissFilterDialog = {},
+        onSaveNewCustomFilter = { _, _, _, _, _ -> },
+        onUpdateCustomFilter = { _, _, _, _, _, _ -> },
+        onDeleteCustomFilter = {},
+        onHideBuiltInStock = {},
         onSelectBwFilter = {},
         onCycleBwFilter = {},
         onSelectAspectFrame = {},

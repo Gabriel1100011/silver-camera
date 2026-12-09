@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CenterFocusWeak
+import androidx.compose.material.icons.rounded.Flare
 import androidx.compose.material.icons.rounded.FlashAuto
 import androidx.compose.material.icons.rounded.FlashOff
 import androidx.compose.material.icons.rounded.FlashOn
@@ -61,6 +62,7 @@ fun TopControlBar(
     bwFilter: BwLightFilter,
     isAeAfLocked: Boolean,
     isCustomGrain: Boolean,
+    halationEnabled: Boolean,
     accentColor: Color,
     iconRotationDegrees: Float,
     onCycleFlash: () -> Unit,
@@ -68,6 +70,7 @@ fun TopControlBar(
     onToggleTopMenu: () -> Unit,
     onSelectAspectFrame: (AspectFrame) -> Unit,
     onToggleGrainDrawer: () -> Unit,
+    onToggleHalation: () -> Unit,
     onCycleBwFilter: () -> Unit,
     onUnlockAeAf: () -> Unit,
     modifier: Modifier = Modifier,
@@ -191,6 +194,26 @@ fun TopControlBar(
                                     imageVector = Icons.Rounded.Grain,
                                     contentDescription = "Film Grain",
                                     tint = if (isCustomGrain) accentColor else SilverColors.GlassTextSecondary,
+                                    modifier = Modifier.size(19.dp),
+                                )
+                            }
+                        }
+
+                        LiquidGlassIconButton(
+                            onClick = onToggleHalation,
+                            size = 40.dp,
+                            accentColor = SilverColors.ColorNight800TAccent,
+                            isActive = halationEnabled,
+                        ) {
+                            RotatingContent(rotationDegrees = iconRotationDegrees) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Flare,
+                                    contentDescription = "Toggle Halation",
+                                    tint = if (halationEnabled) {
+                                        SilverColors.ColorNight800TAccent
+                                    } else {
+                                        SilverColors.GlassTextSecondary
+                                    },
                                     modifier = Modifier.size(19.dp),
                                 )
                             }

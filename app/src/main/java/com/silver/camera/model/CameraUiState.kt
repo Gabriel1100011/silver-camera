@@ -78,6 +78,11 @@ data class CameraCapabilities(
 
 data class CameraUiState(
     val filmStock: FilmStock = FilmStock.COLOR_200,
+    val activeFilterId: String = FilmPresetOption.builtInId(FilmStock.COLOR_200),
+    val customFilters: List<CustomFilmFilter> = emptyList(),
+    val hiddenBuiltInStocks: Set<FilmStock> = emptySet(),
+    val halationEnabled: Boolean = false,
+    val filterDialogState: FilterDialogState? = null,
     val bwFilter: BwLightFilter = BwLightFilter.NONE,
     val aspectFrame: AspectFrame = AspectFrame.RATIO_3_2,
     val exposureMode: ExposureMode = ExposureMode.AUTO,
@@ -107,4 +112,18 @@ data class CameraUiState(
     val focusIndicator: FocusIndicatorState? = null,
     val isAeAfLocked: Boolean = false,
     val statusNotice: String? = null,
-)
+) {
+    val visibleFilmPresets: List<FilmPresetOption>
+        get() {
+            val builtIns = FilmStock.entries
+                .filter { it !in hiddenBuiltInStocks }
+                .map { FilmPresetOption.fromBuiltIn(it) }
+            val customs = customFilters.map { FilmPresetOption.fromCustom(it) }
+            val combined = builtIns + customs
+            return combined.ifEmpty { listOf(FilmPresetOption.fromBuiltIn(FilmStock.COLOR_200)) }
+        }
+
+    val activeFilmPreset: FilmPresetOption
+        get() = visibleFilmPresets.firstOrNull { it.id == activeFilterId }
+            ?: visibleFilmPresets.first()
+}

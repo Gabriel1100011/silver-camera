@@ -179,13 +179,18 @@ out vec4 fragColor;
 
 uniform $samplerType uCameraTex;
 uniform sampler2D uHalationTex;
+uniform highp sampler3D uCustomLutTex;
 $ambientUniforms$uniformMatrix
-uniform int uFilmId;            // 0 = Color 200, 1 = ColorNight 800T, 2 = Pan 400
-uniform vec3 uBwFilterWeights;  // Linear RGB weights for Pan 400
+uniform int uFilmId;            // 0 = Color 200, 1 = ColorNight 800T, 2 = Pan 400, 3 = Custom DNG LUT
+uniform int uCustomIsBw;
+uniform int uUseBwFilterOverride;
+uniform vec3 uBwFilterWeights;  // Linear RGB weights for Pan 400 & B&W custom filters
 uniform float uHalationStrength;
 uniform float uGrainStrength;
 uniform float uGrainGridSize;
 uniform float uFallbackWbShift; // <0 = cool tungsten fallback, 0 = hardware WB, >0 = warm daylight
+uniform float uVignetteStrength;
+uniform float uVignetteStart;
 uniform vec4 uCropRect;         // (left, top, right, bottom)
 uniform vec2 uFrameSize;
 uniform float uGrainSeed;
@@ -370,15 +375,8 @@ vec3 applyColor200(vec3 lin) {
     return pow(clamp(s, 0.0, 1.0), vec3(2.2));
 }
 
-vec3 applyColorNight800T(vec3 lin, vec2 uv) {
+vec3 applyColorNight800T(vec3 lin) {
     vec3 col = lin;
-    if (uHalationStrength > 0.001) {
-        vec3 halo = texture(uHalationTex, uv).rgb;
-        // CineStill 800T signature red-orange anti-remjet scatter
-        vec3 halationGlow = vec3(1.0, 0.23, 0.045) * (halo.r * 0.75 + halo.g * 0.25) * uHalationStrength * 1.20;
-        col += halationGlow;
-        col = col / (1.0 + col * 0.14);
-    }
     // Tungsten motion-picture matrix: cyan-teal shadows, neutral-warm skin/neon highlights
     mat3 cineMat = mat3(
         1.02, -0.02, -0.01,
@@ -421,11 +419,30 @@ $cropCheck
         lin *= wbGain;
     }
 
+    // Universal linear-light anti-remjet red-orange halation (available for any film stock)
+    if (uHalationStrength > 0.001) {
+        vec3 halo = texture(uHalationTex, $uvVar).rgb;
+        vec3 halationGlow = vec3(1.0, 0.23, 0.045) * (halo.r * 0.75 + halo.g * 0.25) * uHalationStrength * 1.20;
+        lin += halationGlow;
+        lin = lin / (1.0 + lin * 0.14);
+    }
+
     vec3 graded;
     if (uFilmId == 1) {
-        graded = applyColorNight800T(lin, $uvVar);
+        graded = applyColorNight800T(lin);
     } else if (uFilmId == 2) {
         graded = applyPan400(lin);
+    } else if (uFilmId == 3) {
+        vec3 lutIn;
+        if (uCustomIsBw == 1 && uUseBwFilterOverride == 1) {
+            float m = clamp(dot(lin, uBwFilterWeights), 0.0, 1.0);
+            lutIn = vec3(pow(m, 1.0 / 2.2));
+        } else {
+            lutIn = pow(clamp(lin, 0.0, 1.0), vec3(1.0 / 2.2));
+        }
+        vec3 lutCoord = (lutIn * 32.0 + 0.5) / 33.0;
+        vec3 lutSrgb = texture(uCustomLutTex, lutCoord).rgb;
+        graded = pow(clamp(lutSrgb, 0.0, 1.0), vec3(2.2));
     } else {
         graded = applyColor200(lin);
     }
@@ -452,7 +469,7 @@ $cropCheck
         float midtoneEnv = 4.0 * lum * (1.0 - lum);
         float grainAmt = uGrainStrength * (0.35 + 0.65 * midtoneEnv);
 
-        if (uFilmId == 2) {
+        if (uFilmId == 2 || (uFilmId == 3 && uCustomIsBw == 1)) {
             outSrgb += vec3(gaussianApprox * grainAmt);
         } else {
             float nChroma = (hash12(grainCell + uGrainSeed * 91.7) - 0.5) * 0.35;
@@ -464,12 +481,10 @@ $cropCheck
         }
     }
 
-    // Optical corner vignette inside the cropped frame (PostCropVignetteAmount -16 for Color 200D)
+    // Optical corner vignette inside the cropped frame
     vec2 centered = cropLocalUv - 0.5;
     float distSq = dot(centered, centered);
-    float vignette = (uFilmId == 0)
-        ? (1.0 - smoothstep(0.08, 0.58, distSq) * 0.15)
-        : (1.0 - smoothstep(0.18, 0.62, distSq) * 0.075);
+    float vignette = 1.0 - smoothstep(uVignetteStart, uVignetteStart + 0.46, distSq) * max(uVignetteStrength, 0.0);
     outSrgb *= vignette;
 
     fragColor = vec4(clamp(outSrgb, 0.0, 1.0), 1.0);

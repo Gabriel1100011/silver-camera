@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -31,11 +32,14 @@ import com.silver.camera.model.AspectCropMath
 import com.silver.camera.model.AspectFrame
 import com.silver.camera.model.BwLightFilter
 import com.silver.camera.model.CameraUiState
+import com.silver.camera.model.CustomWbTarget
 import com.silver.camera.model.ExposureMode
+import com.silver.camera.model.FilmPresetOption
 import com.silver.camera.model.FilmStock
 import com.silver.camera.model.ShutterSpeedStop
 import com.silver.camera.model.WhiteBalanceMode
 import com.silver.camera.ui.components.BottomControlDock
+import com.silver.camera.ui.components.CustomFilterDialog
 import com.silver.camera.ui.components.FloatingControlDrawers
 import com.silver.camera.ui.components.TopControlBar
 import com.silver.camera.ui.components.ViewfinderOverlay
@@ -53,7 +57,16 @@ fun CameraScreen(
     onToggleDrawer: (ActiveDrawer) -> Unit,
     onDismissDrawer: () -> Unit,
     onSwitchCamera: () -> Unit,
-    onSelectFilm: (FilmStock) -> Unit,
+    onSelectFilmPreset: (FilmPresetOption) -> Unit,
+    onLongPressFilmPreset: (FilmPresetOption) -> Unit,
+    onImportDngClick: () -> Unit,
+    onRestoreBuiltIns: () -> Unit,
+    onToggleHalation: () -> Unit,
+    onDismissFilterDialog: () -> Unit,
+    onSaveNewCustomFilter: (String, String, Long, CustomWbTarget, Boolean) -> Unit,
+    onUpdateCustomFilter: (String, String, String, Long, CustomWbTarget, Boolean) -> Unit,
+    onDeleteCustomFilter: (String) -> Unit,
+    onHideBuiltInStock: (FilmStock) -> Unit,
     onSelectBwFilter: (BwLightFilter) -> Unit,
     onCycleBwFilter: () -> Unit,
     onSelectAspectFrame: (AspectFrame) -> Unit,
@@ -76,7 +89,8 @@ fun CameraScreen(
     onGalleryClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val filmAccent = Color(uiState.filmStock.accentColorArgb)
+    val activePreset = uiState.activeFilmPreset
+    val filmAccent = Color(activePreset.accentColorArgb)
     val isPreview = LocalInspectionMode.current
 
     Box(
@@ -138,10 +152,11 @@ fun CameraScreen(
             gridMode = uiState.gridOverlayMode,
             aspectFrame = uiState.aspectFrame,
             activeDrawer = uiState.activeDrawer,
-            supportsBwFilters = uiState.filmStock.supportsBwFilters,
+            supportsBwFilters = activePreset.supportsBwFilters,
             bwFilter = uiState.bwFilter,
             isAeAfLocked = uiState.isAeAfLocked,
             isCustomGrain = uiState.isCustomGrain,
+            halationEnabled = uiState.halationEnabled,
             accentColor = filmAccent,
             iconRotationDegrees = uiState.iconRotationDegrees,
             onCycleFlash = onCycleFlash,
@@ -149,10 +164,31 @@ fun CameraScreen(
             onToggleTopMenu = { onToggleDrawer(ActiveDrawer.TOP_MENU) },
             onSelectAspectFrame = onSelectAspectFrame,
             onToggleGrainDrawer = { onToggleDrawer(ActiveDrawer.GRAIN) },
+            onToggleHalation = onToggleHalation,
             onCycleBwFilter = onCycleBwFilter,
             onUnlockAeAf = onUnlockAeAf,
             modifier = Modifier.align(Alignment.TopCenter),
         )
+
+        // Status notice toast (e.g., DNG import errors / confirmations)
+        val notice = uiState.statusNotice
+        if (notice != null) {
+            LiquidGlassPill(
+                accentColor = filmAccent,
+                isActive = true,
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .statusBarsPadding()
+                    .padding(top = 56.dp, start = 20.dp, end = 20.dp),
+            ) {
+                Text(
+                    text = notice,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = SilverColors.GlassTextPrimary,
+                )
+            }
+        }
 
         // Bottom floating drawers + dock
         Column(
@@ -161,7 +197,10 @@ fun CameraScreen(
         ) {
             FloatingControlDrawers(
                 uiState = uiState,
-                onSelectFilm = onSelectFilm,
+                onSelectFilmPreset = onSelectFilmPreset,
+                onLongPressFilmPreset = onLongPressFilmPreset,
+                onImportDngClick = onImportDngClick,
+                onRestoreBuiltIns = onRestoreBuiltIns,
                 onSelectBwFilter = onSelectBwFilter,
                 onSelectExposureMode = onSelectExposureMode,
                 onEvChanged = onEvChanged,
@@ -184,6 +223,21 @@ fun CameraScreen(
                 onSwitchCamera = onSwitchCamera,
                 onShutterClick = onShutterClick,
                 onGalleryClick = onGalleryClick,
+            )
+        }
+
+        val dialogState = uiState.filterDialogState
+        if (dialogState != null) {
+            CustomFilterDialog(
+                dialogState = dialogState,
+                canHideOrDelete = uiState.visibleFilmPresets.size > 1,
+                hasHiddenBuiltIns = uiState.hiddenBuiltInStocks.isNotEmpty(),
+                onDismiss = onDismissFilterDialog,
+                onSaveNew = onSaveNewCustomFilter,
+                onUpdateCustom = onUpdateCustomFilter,
+                onDeleteCustom = onDeleteCustomFilter,
+                onHideBuiltIn = onHideBuiltInStock,
+                onRestoreBuiltIns = onRestoreBuiltIns,
             )
         }
     }

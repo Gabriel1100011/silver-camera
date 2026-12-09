@@ -7,10 +7,12 @@ import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.silver.camera.model.AspectFrame
 import com.silver.camera.model.BwLightFilter
 import com.silver.camera.model.ExposureMode
+import com.silver.camera.model.FilmPresetOption
 import com.silver.camera.model.FilmStock
 import com.silver.camera.model.FlashMode
 import com.silver.camera.model.GrainMath
@@ -24,6 +26,10 @@ private val Context.cameraPrefsDataStore by preferencesDataStore(name = "silver_
 
 data class PersistedCameraSettings(
     val filmStock: FilmStock = FilmStock.COLOR_200,
+    val activeFilterId: String = FilmPresetOption.builtInId(FilmStock.COLOR_200),
+    val hiddenBuiltInStocks: Set<FilmStock> = emptySet(),
+    val halationEnabled: Boolean = false,
+    val hasStoredHalation: Boolean = false,
     val bwFilter: BwLightFilter = BwLightFilter.NONE,
     val aspectFrame: AspectFrame = AspectFrame.RATIO_3_2,
     val exposureMode: ExposureMode = ExposureMode.AUTO,
@@ -52,14 +58,28 @@ class CameraPreferencesRepository(private val context: Context) {
         val GRAIN_CUSTOM = booleanPreferencesKey("grain_custom")
         val GRAIN_AMOUNT = floatPreferencesKey("grain_amount")
         val GRAIN_SIZE = floatPreferencesKey("grain_size")
+        val ACTIVE_FILTER_ID = stringPreferencesKey("active_filter_id")
+        val HIDDEN_BUILTINS = stringSetPreferencesKey("hidden_builtin_stocks")
+        val HALATION_ENABLED = booleanPreferencesKey("halation_enabled")
     }
 
     val settingsFlow: Flow<PersistedCameraSettings> = context.cameraPrefsDataStore.data.map { prefs ->
         val stock = prefs[Keys.FILM_STOCK]?.let { runCatching { FilmStock.valueOf(it) }.getOrNull() }
             ?: FilmStock.COLOR_200
+        val activeFilterId = prefs[Keys.ACTIVE_FILTER_ID] ?: FilmPresetOption.builtInId(stock)
+        val hiddenBuiltIns = prefs[Keys.HIDDEN_BUILTINS]
+            ?.mapNotNull { runCatching { FilmStock.valueOf(it) }.getOrNull() }
+            ?.toSet()
+            ?: emptySet()
+        val hasStoredHalation = prefs.contains(Keys.HALATION_ENABLED)
+        val halationEnabled = prefs[Keys.HALATION_ENABLED] ?: (stock.halationStrength > 0.01f)
         val customGrain = prefs[Keys.GRAIN_CUSTOM] ?: false
         PersistedCameraSettings(
             filmStock = stock,
+            activeFilterId = activeFilterId,
+            hiddenBuiltInStocks = hiddenBuiltIns,
+            halationEnabled = halationEnabled,
+            hasStoredHalation = hasStoredHalation,
             bwFilter = prefs[Keys.BW_FILTER]?.let { runCatching { BwLightFilter.valueOf(it) }.getOrNull() }
                 ?: BwLightFilter.NONE,
             aspectFrame = prefs[Keys.ASPECT_FRAME]?.let { runCatching { AspectFrame.valueOf(it) }.getOrNull() }
@@ -131,5 +151,19 @@ class CameraPreferencesRepository(private val context: Context) {
             it[Keys.GRAIN_AMOUNT] = amount.coerceIn(0f, 1f)
             it[Keys.GRAIN_SIZE] = size.coerceIn(0f, 1f)
         }
+    }
+
+    suspend fun updateActiveFilterId(filterId: String) {
+        context.cameraPrefsDataStore.edit { it[Keys.ACTIVE_FILTER_ID] = filterId }
+    }
+
+    suspend fun updateHiddenBuiltInStocks(hidden: Set<FilmStock>) {
+        context.cameraPrefsDataStore.edit {
+            it[Keys.HIDDEN_BUILTINS] = hidden.map { stock -> stock.name }.toSet()
+        }
+    }
+
+    suspend fun updateHalation(enabled: Boolean) {
+        context.cameraPrefsDataStore.edit { it[Keys.HALATION_ENABLED] = enabled }
     }
 }

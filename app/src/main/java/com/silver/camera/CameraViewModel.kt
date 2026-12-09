@@ -3,14 +3,20 @@ package com.silver.camera
 import android.app.Application
 import android.graphics.Bitmap
 import android.graphics.SurfaceTexture
+import android.net.Uri
+import android.provider.OpenableColumns
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.silver.camera.camera.Camera2Controller
 import com.silver.camera.camera.CameraSettingsSnapshot
 import com.silver.camera.data.CameraPreferencesRepository
+import com.silver.camera.data.CustomFilterRepository
+import com.silver.camera.data.DngParseException
+import com.silver.camera.data.DngXmpParser
 import com.silver.camera.data.MediaStoreRepository
 import com.silver.camera.data.PhotoExifMetadata
 import com.silver.camera.gl.CaptureProcessConfig
+import com.silver.camera.gl.DngLutGenerator
 import com.silver.camera.gl.FilmPhotoExporter
 import com.silver.camera.gl.FilmPreviewRenderer
 import com.silver.camera.gl.FilmRenderConfig
@@ -18,10 +24,15 @@ import com.silver.camera.haptics.CameraHaptics
 import com.silver.camera.model.ActiveDrawer
 import com.silver.camera.model.AspectCropMath
 import com.silver.camera.model.AspectFrame
+import com.silver.camera.model.AwbTarget
 import com.silver.camera.model.BwLightFilter
 import com.silver.camera.model.CameraUiState
+import com.silver.camera.model.CustomFilmFilter
+import com.silver.camera.model.CustomWbTarget
 import com.silver.camera.model.ExposureMode
+import com.silver.camera.model.FilmPresetOption
 import com.silver.camera.model.FilmStock
+import com.silver.camera.model.FilterDialogState
 import com.silver.camera.model.FocusIndicatorState
 import com.silver.camera.model.FocalLengthMath
 import com.silver.camera.model.GrainMath
@@ -32,21 +43,28 @@ import com.silver.camera.model.ShutterSpeedTable
 import com.silver.camera.model.WhiteBalanceMath
 import com.silver.camera.model.WhiteBalanceMode
 import com.silver.camera.sensor.DeviceOrientationTracker
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.util.UUID
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
 class CameraViewModel(application: Application) : AndroidViewModel(application) {
 
     private val prefsRepo = CameraPreferencesRepository(application)
+    private val customFilterRepo = CustomFilterRepository(application)
     private val mediaRepo = MediaStoreRepository(application)
     private val haptics = CameraHaptics(application)
     private val orientationTracker = DeviceOrientationTracker(application)
+
+    private val lutCache = mutableMapOf<String, Pair<Long, ByteArray>>()
+    private var nextLutVersion = 1L
 
     private val _uiState = MutableStateFlow(CameraUiState())
     val uiState: StateFlow<CameraUiState> = _uiState.asStateFlow()
@@ -125,14 +143,18 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     init {
         viewModelScope.launch {
             val saved = prefsRepo.settingsFlow.first()
+            val customList = customFilterRepo.loadFilters()
             _uiState.update { state ->
                 val stop = ShutterSpeedTable.nearestStop(
                     saved.shutterNs,
                     state.capabilities.supportedShutterStops,
                 )
                 lastHapticShutterNs = stop.exposureTimeNs
-                state.copy(
+                val provisional = state.copy(
                     filmStock = saved.filmStock,
+                    activeFilterId = saved.activeFilterId,
+                    customFilters = customList,
+                    hiddenBuiltInStocks = saved.hiddenBuiltInStocks,
                     bwFilter = saved.bwFilter,
                     aspectFrame = saved.aspectFrame,
                     exposureMode = saved.exposureMode,
@@ -145,6 +167,21 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     grainAmount = saved.grainAmount,
                     grainSize = saved.grainSize,
                 )
+                val active = provisional.activeFilmPreset
+                val resolvedHalation = if (saved.hasStoredHalation) {
+                    saved.halationEnabled
+                } else {
+                    active.defaultHalation
+                }
+                provisional.copy(
+                    activeFilterId = active.id,
+                    filmStock = active.builtInStock ?: provisional.filmStock,
+                    halationEnabled = resolvedHalation,
+                )
+            }
+            val activeCustom = _uiState.value.activeFilmPreset.customFilter
+            if (activeCustom != null) {
+                ensureLutBaked(activeCustom)
             }
             pushSettingsToCameraAndGl()
             refreshLatestGalleryThumbnail()
@@ -206,21 +243,272 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun selectFilmStock(stock: FilmStock) {
-        if (_uiState.value.filmStock == stock) return
+        selectFilmPreset(FilmPresetOption.fromBuiltIn(stock))
+    }
+
+    fun selectFilmPreset(option: FilmPresetOption) {
+        if (_uiState.value.activeFilterId == option.id) return
         haptics.modeSwitch()
+        val halation = option.defaultHalation
         _uiState.update { state ->
+            val updatedStock = option.builtInStock ?: state.filmStock
             if (state.isCustomGrain) {
-                state.copy(filmStock = stock)
+                state.copy(
+                    filmStock = updatedStock,
+                    activeFilterId = option.id,
+                    halationEnabled = halation,
+                )
             } else {
                 state.copy(
-                    filmStock = stock,
-                    grainAmount = GrainMath.defaultAmountFor(stock),
-                    grainSize = GrainMath.defaultSizeFor(stock),
+                    filmStock = updatedStock,
+                    activeFilterId = option.id,
+                    halationEnabled = halation,
+                    grainAmount = option.defaultGrainAmount,
+                    grainSize = option.defaultGrainSize,
                 )
             }
         }
+        val custom = option.customFilter
+        if (custom != null && !lutCache.containsKey(custom.id)) {
+            viewModelScope.launch {
+                ensureLutBaked(custom)
+                pushSettingsToCameraAndGl()
+            }
+        } else {
+            pushSettingsToCameraAndGl()
+        }
+        viewModelScope.launch {
+            option.builtInStock?.let { prefsRepo.updateFilmStock(it) }
+            prefsRepo.updateActiveFilterId(option.id)
+            prefsRepo.updateHalation(halation)
+        }
+    }
+
+    fun toggleHalation() {
+        haptics.modeSwitch()
+        val next = !_uiState.value.halationEnabled
+        _uiState.update { it.copy(halationEnabled = next) }
+        pushGlConfig()
+        viewModelScope.launch { prefsRepo.updateHalation(next) }
+    }
+
+    fun openFilterActions(option: FilmPresetOption) {
+        haptics.modeSwitch()
+        val dialog = when {
+            option.customFilter != null -> FilterDialogState.EditCustom(option.customFilter)
+            option.builtInStock != null -> FilterDialogState.BuiltInActions(option.builtInStock)
+            else -> return
+        }
+        _uiState.update { it.copy(filterDialogState = dialog) }
+    }
+
+    fun dismissFilterDialog() {
+        _uiState.update { it.copy(filterDialogState = null) }
+    }
+
+    fun importDngFromUri(uri: Uri) {
+        viewModelScope.launch {
+            val fileName = resolveDisplayName(uri)
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val resolver = getApplication<Application>().contentResolver
+                    resolver.openInputStream(uri)?.use { stream ->
+                        DngXmpParser.parseFromStream(stream)
+                    } ?: throw DngParseException("Unable to open selected file.")
+                }
+            }
+            result.onSuccess { recipe ->
+                val (suggestedName, suggestedShort) = DngXmpParser.suggestFilterNames(fileName)
+                haptics.modeSwitch()
+                _uiState.update {
+                    it.copy(
+                        filterDialogState = FilterDialogState.CreateFromDng(
+                            sourceFileName = fileName ?: "DNG Preset",
+                            recipe = recipe,
+                            suggestedName = suggestedName,
+                            suggestedShortLabel = suggestedShort,
+                        ),
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(statusNotice = err.message ?: "Could not read DNG edits.")
+                }
+            }
+        }
+    }
+
+    fun saveNewCustomFilter(
+        displayName: String,
+        shortLabel: String,
+        accentColorArgb: Long,
+        wbTarget: CustomWbTarget,
+        defaultHalation: Boolean,
+    ) {
+        val pending = _uiState.value.filterDialogState as? FilterDialogState.CreateFromDng ?: return
+        val recipe = pending.recipe
+        val cleanName = displayName.trim().ifEmpty { pending.suggestedName }.take(24)
+        val cleanShort = shortLabel.trim().ifEmpty { pending.suggestedShortLabel }.take(5).uppercase()
+        val grainAmt = recipe.grainAmount?.let { (it / 100f).coerceIn(0f, 1f) } ?: 0.25f
+        val grainSz = recipe.grainSize?.let { (it / 100f).coerceIn(0f, 1f) } ?: 0.10f
+        val newFilter = CustomFilmFilter(
+            id = "custom:${UUID.randomUUID()}",
+            displayName = cleanName,
+            shortLabel = cleanShort,
+            accentColorArgb = accentColorArgb,
+            wbTarget = wbTarget,
+            fixedKelvin = if (wbTarget == CustomWbTarget.DNG_TEMPERATURE) recipe.temperatureKelvin else null,
+            defaultHalation = defaultHalation,
+            defaultGrainAmount = grainAmt,
+            defaultGrainSize = grainSz,
+            supportsBwFilters = recipe.convertToGrayscale,
+            recipe = recipe,
+        )
+        viewModelScope.launch {
+            ensureLutBaked(newFilter)
+            val updatedList = _uiState.value.customFilters + newFilter
+            customFilterRepo.saveFilters(updatedList)
+            haptics.modeSwitch()
+            _uiState.update { state ->
+                state.copy(
+                    customFilters = updatedList,
+                    activeFilterId = newFilter.id,
+                    halationEnabled = newFilter.defaultHalation,
+                    isCustomGrain = false,
+                    grainAmount = newFilter.defaultGrainAmount,
+                    grainSize = newFilter.defaultGrainSize,
+                    filterDialogState = null,
+                    statusNotice = "Added ${newFilter.displayName}",
+                )
+            }
+            pushSettingsToCameraAndGl()
+            prefsRepo.updateActiveFilterId(newFilter.id)
+            prefsRepo.updateHalation(newFilter.defaultHalation)
+            prefsRepo.updateGrain(false, newFilter.defaultGrainAmount, newFilter.defaultGrainSize)
+        }
+    }
+
+    fun updateCustomFilter(
+        id: String,
+        displayName: String,
+        shortLabel: String,
+        accentColorArgb: Long,
+        wbTarget: CustomWbTarget,
+        defaultHalation: Boolean,
+    ) {
+        val existing = _uiState.value.customFilters.firstOrNull { it.id == id } ?: return
+        val updated = existing.copy(
+            displayName = displayName.trim().ifEmpty { existing.displayName }.take(24),
+            shortLabel = shortLabel.trim().ifEmpty { existing.shortLabel }.take(5).uppercase(),
+            accentColorArgb = accentColorArgb,
+            wbTarget = wbTarget,
+            fixedKelvin = if (wbTarget == CustomWbTarget.DNG_TEMPERATURE) existing.recipe.temperatureKelvin else null,
+            defaultHalation = defaultHalation,
+        )
+        val updatedList = _uiState.value.customFilters.map { if (it.id == id) updated else it }
+        _uiState.update { state ->
+            state.copy(
+                customFilters = updatedList,
+                filterDialogState = null,
+                halationEnabled = if (state.activeFilterId == id) defaultHalation else state.halationEnabled,
+            )
+        }
         pushSettingsToCameraAndGl()
-        viewModelScope.launch { prefsRepo.updateFilmStock(stock) }
+        viewModelScope.launch {
+            customFilterRepo.saveFilters(updatedList)
+            if (_uiState.value.activeFilterId == id) {
+                prefsRepo.updateHalation(defaultHalation)
+            }
+        }
+    }
+
+    fun deleteCustomFilter(id: String) {
+        val state = _uiState.value
+        val presets = state.visibleFilmPresets
+        if (presets.size <= 1 && presets.firstOrNull()?.id == id) {
+            _uiState.update { it.copy(statusNotice = "Keep at least one film style visible.") }
+            return
+        }
+        val updatedList = state.customFilters.filterNot { it.id == id }
+        lutCache.remove(id)
+        val provisional = state.copy(
+            customFilters = updatedList,
+            filterDialogState = null,
+        )
+        val nextActive = provisional.activeFilmPreset
+        _uiState.update {
+            provisional.copy(
+                activeFilterId = nextActive.id,
+                filmStock = nextActive.builtInStock ?: provisional.filmStock,
+                halationEnabled = if (state.activeFilterId == id) nextActive.defaultHalation else provisional.halationEnabled,
+            )
+        }
+        pushSettingsToCameraAndGl()
+        viewModelScope.launch {
+            customFilterRepo.saveFilters(updatedList)
+            prefsRepo.updateActiveFilterId(nextActive.id)
+        }
+    }
+
+    fun hideBuiltInStock(stock: FilmStock) {
+        val state = _uiState.value
+        val presets = state.visibleFilmPresets
+        val targetId = FilmPresetOption.builtInId(stock)
+        if (presets.size <= 1 && presets.firstOrNull()?.id == targetId) {
+            _uiState.update { it.copy(statusNotice = "Keep at least one film style visible.") }
+            return
+        }
+        val newHidden = state.hiddenBuiltInStocks + stock
+        val provisional = state.copy(
+            hiddenBuiltInStocks = newHidden,
+            filterDialogState = null,
+        )
+        val nextActive = provisional.activeFilmPreset
+        _uiState.update {
+            provisional.copy(
+                activeFilterId = nextActive.id,
+                filmStock = nextActive.builtInStock ?: provisional.filmStock,
+                halationEnabled = if (state.activeFilterId == targetId) nextActive.defaultHalation else provisional.halationEnabled,
+            )
+        }
+        val custom = nextActive.customFilter
+        if (custom != null && !lutCache.containsKey(custom.id)) {
+            viewModelScope.launch {
+                ensureLutBaked(custom)
+                pushSettingsToCameraAndGl()
+            }
+        } else {
+            pushSettingsToCameraAndGl()
+        }
+        viewModelScope.launch {
+            prefsRepo.updateHiddenBuiltInStocks(newHidden)
+            prefsRepo.updateActiveFilterId(nextActive.id)
+        }
+    }
+
+    fun restoreHiddenBuiltInStocks() {
+        haptics.modeSwitch()
+        _uiState.update { it.copy(hiddenBuiltInStocks = emptySet(), filterDialogState = null) }
+        viewModelScope.launch { prefsRepo.updateHiddenBuiltInStocks(emptySet()) }
+    }
+
+    private suspend fun ensureLutBaked(filter: CustomFilmFilter): Pair<Long, ByteArray> {
+        lutCache[filter.id]?.let { return it }
+        val bytes = withContext(Dispatchers.Default) {
+            DngLutGenerator.bakeRgb8Lut(filter.recipe)
+        }
+        val entry = (nextLutVersion++) to bytes
+        lutCache[filter.id] = entry
+        return entry
+    }
+
+    private fun resolveDisplayName(uri: Uri): String? {
+        val resolver = getApplication<Application>().contentResolver
+        return runCatching {
+            resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) c.getString(0) else null
+            }
+        }.getOrNull() ?: uri.lastPathSegment
     }
 
     fun updateGrainAmount(value: Float) {
@@ -251,9 +539,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     fun resetGrainToFilmDefault() {
         haptics.modeSwitch()
-        val stock = _uiState.value.filmStock
-        val amount = GrainMath.defaultAmountFor(stock)
-        val size = GrainMath.defaultSizeFor(stock)
+        val active = _uiState.value.activeFilmPreset
+        val amount = active.defaultGrainAmount
+        val size = active.defaultGrainSize
         _uiState.update {
             it.copy(isCustomGrain = false, grainAmount = amount, grainSize = size)
         }
@@ -502,7 +790,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         }
 
         val captureRotation = current.snappedDeviceRotation
-        val captureStock = current.filmStock
+        val activePreset = current.activeFilmPreset
+        val captureStock = activePreset.builtInStock ?: current.filmStock
+        val captureCustom = activePreset.customFilter
         val captureFilter = current.bwFilter
         val captureFrame = current.aspectFrame
         val captureExposureMode = current.exposureMode
@@ -510,8 +800,19 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         val captureWbShift = fallbackWbShift
         val captureGrainStrength = GrainMath.amountToShaderStrength(current.grainAmount)
         val captureGrainGridSize = GrainMath.sizeToGrainGrid(current.grainSize)
+        val captureHalationStrength = if (current.halationEnabled) 0.72f else 0f
+        val (vignetteStrength, vignetteStart) = when {
+            captureCustom != null -> captureCustom.recipe.vignetteUniforms()
+            captureStock == FilmStock.COLOR_200 -> 0.15f to 0.08f
+            else -> 0.075f to 0.18f
+        }
+        val captureLutBytes = if (captureCustom != null) {
+            lutCache[captureCustom.id]?.second ?: DngLutGenerator.bakeRgb8Lut(captureCustom.recipe)
+        } else {
+            null
+        }
         val captureWbSummary = when (current.whiteBalanceMode) {
-            WhiteBalanceMode.FILM -> "${captureStock.wbLabel} (Film)"
+            WhiteBalanceMode.FILM -> "${activePreset.wbLabel} (Film)"
             WhiteBalanceMode.AUTO -> "Auto"
             WhiteBalanceMode.CUSTOM -> WhiteBalanceMath.formatKelvin(current.customWbKelvin)
         }
@@ -531,6 +832,14 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                                 deviceRotationDegrees = raw.deviceRotationDegrees,
                                 grainStrength = captureGrainStrength,
                                 grainGridSize = captureGrainGridSize,
+                                shaderId = if (captureCustom != null) 3 else captureStock.shaderId,
+                                halationStrength = captureHalationStrength,
+                                customIsBw = captureCustom?.supportsBwFilters == true,
+                                useBwFilterOverride = captureCustom?.supportsBwFilters == true &&
+                                    captureFilter != BwLightFilter.NONE,
+                                vignetteStrength = vignetteStrength,
+                                vignetteStart = vignetteStart,
+                                customLutBytes = captureLutBytes,
                             ),
                         )
                         val savedUri = mediaRepo.savePhotoWithExif(
@@ -544,6 +853,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                                 iso = raw.iso,
                                 focalLength35mm = captureFocalMm,
                                 whiteBalanceSummary = captureWbSummary,
+                                filmDisplayName = activePreset.displayName,
+                                supportsBwFilters = activePreset.supportsBwFilters,
+                                halationEnabled = current.halationEnabled,
                             ),
                         )
                         val thumb = mediaRepo.loadThumbnail(savedUri, 160)
@@ -595,9 +907,16 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     private fun pushCameraSettings() {
         val state = _uiState.value
+        val active = state.activeFilmPreset
+        val custom = active.customFilter
+        val awbOverride = when (custom?.wbTarget) {
+            CustomWbTarget.TUNGSTEN_3200K -> AwbTarget.TUNGSTEN_3200K
+            CustomWbTarget.DAYLIGHT_5500K -> AwbTarget.DAYLIGHT_5500K
+            else -> null
+        }
         cameraController.updateSettings(
             CameraSettingsSnapshot(
-                filmStock = state.filmStock,
+                filmStock = active.builtInStock ?: state.filmStock,
                 exposureMode = state.exposureMode,
                 evCompensation = state.evCompensation,
                 shutterSpeedNs = state.selectedShutterStop.exposureTimeNs,
@@ -606,20 +925,44 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 lensFacing = state.lensFacing,
                 whiteBalanceMode = state.whiteBalanceMode,
                 customWbKelvin = state.customWbKelvin,
+                fixedKelvinOverride = if (custom?.wbTarget == CustomWbTarget.DNG_TEMPERATURE) {
+                    custom.fixedKelvin
+                } else {
+                    null
+                },
+                awbTargetOverride = awbOverride,
             ),
         )
     }
 
     private fun pushGlConfig() {
         val state = _uiState.value
+        val active = state.activeFilmPreset
+        val custom = active.customFilter
+        val builtIn = active.builtInStock ?: state.filmStock
+        val lutEntry = if (custom != null) lutCache[custom.id] else null
+        val (vignetteStrength, vignetteStart) = when {
+            custom != null -> custom.recipe.vignetteUniforms()
+            builtIn == FilmStock.COLOR_200 -> 0.15f to 0.08f
+            else -> 0.075f to 0.18f
+        }
         previewRenderer.updateConfig(
             FilmRenderConfig(
-                filmStock = state.filmStock,
+                filmStock = builtIn,
                 bwFilter = state.bwFilter,
                 aspectFrame = state.aspectFrame,
                 fallbackWbShift = fallbackWbShift,
                 grainStrength = GrainMath.amountToShaderStrength(state.grainAmount),
                 grainGridSize = GrainMath.sizeToGrainGrid(state.grainSize),
+                shaderId = if (custom != null) 3 else builtIn.shaderId,
+                halationStrength = if (state.halationEnabled) 0.72f else 0f,
+                customIsBw = custom?.supportsBwFilters == true,
+                useBwFilterOverride = custom?.supportsBwFilters == true &&
+                    state.bwFilter != BwLightFilter.NONE,
+                vignetteStrength = vignetteStrength,
+                vignetteStart = vignetteStart,
+                customLutBytes = lutEntry?.second,
+                customLutVersion = lutEntry?.first ?: 0L,
             ),
         )
     }

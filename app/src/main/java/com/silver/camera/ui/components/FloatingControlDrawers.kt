@@ -11,6 +11,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,8 +23,13 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.RestartAlt
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -47,6 +53,7 @@ import com.silver.camera.model.BwLightFilter
 import com.silver.camera.model.CameraUiState
 import com.silver.camera.model.ExposureLimitState
 import com.silver.camera.model.ExposureMode
+import com.silver.camera.model.FilmPresetOption
 import com.silver.camera.model.FilmStock
 import com.silver.camera.model.FocalLengthMath
 import com.silver.camera.model.GrainMath
@@ -54,6 +61,7 @@ import com.silver.camera.model.ShutterSpeedStop
 import com.silver.camera.model.ShutterSpeedTable
 import com.silver.camera.model.WhiteBalanceMath
 import com.silver.camera.model.WhiteBalanceMode
+import com.silver.camera.ui.glass.LiquidGlassIconButton
 import com.silver.camera.ui.glass.LiquidGlassPanel
 import com.silver.camera.ui.glass.LiquidGlassPill
 import com.silver.camera.ui.theme.SilverColors
@@ -66,7 +74,10 @@ import kotlin.math.roundToInt
 @Composable
 fun FloatingControlDrawers(
     uiState: CameraUiState,
-    onSelectFilm: (FilmStock) -> Unit,
+    onSelectFilmPreset: (FilmPresetOption) -> Unit,
+    onLongPressFilmPreset: (FilmPresetOption) -> Unit,
+    onImportDngClick: () -> Unit,
+    onRestoreBuiltIns: () -> Unit,
     onSelectBwFilter: (BwLightFilter) -> Unit,
     onSelectExposureMode: (ExposureMode) -> Unit,
     onEvChanged: (Float) -> Unit,
@@ -81,7 +92,8 @@ fun FloatingControlDrawers(
     onPrimeSelected: (Int) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val filmAccent = Color(uiState.filmStock.accentColorArgb)
+    val activePreset = uiState.activeFilmPreset
+    val filmAccent = Color(activePreset.accentColorArgb)
 
     AnimatedContent(
         targetState = uiState.activeDrawer,
@@ -99,10 +111,15 @@ fun FloatingControlDrawers(
             ActiveDrawer.TOP_MENU -> Spacer(modifier = Modifier.height(0.dp))
 
             ActiveDrawer.FILM -> FilmDrawer(
-                selectedStock = uiState.filmStock,
+                presets = uiState.visibleFilmPresets,
+                activePreset = activePreset,
+                hasHiddenBuiltIns = uiState.hiddenBuiltInStocks.isNotEmpty(),
                 selectedFilter = uiState.bwFilter,
                 iconRotationDegrees = uiState.iconRotationDegrees,
-                onSelectFilm = onSelectFilm,
+                onSelectPreset = onSelectFilmPreset,
+                onLongPressPreset = onLongPressFilmPreset,
+                onImportDngClick = onImportDngClick,
+                onRestoreBuiltIns = onRestoreBuiltIns,
                 onSelectBwFilter = onSelectBwFilter,
             )
 
@@ -144,30 +161,39 @@ fun FloatingControlDrawers(
 
 @Composable
 private fun FilmDrawer(
-    selectedStock: FilmStock,
+    presets: List<FilmPresetOption>,
+    activePreset: FilmPresetOption,
+    hasHiddenBuiltIns: Boolean,
     selectedFilter: BwLightFilter,
     iconRotationDegrees: Float,
-    onSelectFilm: (FilmStock) -> Unit,
+    onSelectPreset: (FilmPresetOption) -> Unit,
+    onLongPressPreset: (FilmPresetOption) -> Unit,
+    onImportDngClick: () -> Unit,
+    onRestoreBuiltIns: () -> Unit,
     onSelectBwFilter: (BwLightFilter) -> Unit,
 ) {
+    val activeAccent = Color(activePreset.accentColorArgb)
     LiquidGlassPanel(
-        accentColor = Color(selectedStock.accentColorArgb),
+        accentColor = activeAccent,
         accentStrength = 0.22f,
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                FilmStock.entries.forEach { stock ->
-                    val isSelected = stock == selectedStock
-                    val accent = Color(stock.accentColorArgb)
+                presets.forEach { option ->
+                    val isSelected = option.id == activePreset.id
+                    val accent = Color(option.accentColorArgb)
                     LiquidGlassPill(
-                        onClick = { onSelectFilm(stock) },
+                        onClick = { onSelectPreset(option) },
+                        onLongClick = { onLongPressPreset(option) },
                         accentColor = accent,
                         isActive = isSelected,
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
-                        modifier = Modifier.weight(1f),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                     ) {
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
@@ -184,23 +210,63 @@ private fun FilmDrawer(
                                         .background(accent),
                                 )
                                 Text(
-                                    text = stock.shortLabel,
+                                    text = option.shortLabel,
                                     style = MaterialTheme.typography.titleMedium,
                                     color = SilverColors.GlassTextPrimary,
                                 )
                             }
                             Text(
-                                text = stock.wbLabel,
+                                text = option.wbLabel,
                                 style = MaterialTheme.typography.labelSmall,
                                 color = if (isSelected) accent else SilverColors.GlassTextMuted,
                             )
                         }
                     }
                 }
+
+                // Import DNG / XMP filter button
+                LiquidGlassPill(
+                    onClick = onImportDngClick,
+                    accentColor = activeAccent,
+                    isActive = false,
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Add,
+                            contentDescription = "Import DNG Filter",
+                            tint = SilverColors.GlassTextPrimary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Text(
+                            text = "DNG",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = SilverColors.GlassTextMuted,
+                        )
+                    }
+                }
+
+                if (hasHiddenBuiltIns) {
+                    LiquidGlassIconButton(
+                        onClick = onRestoreBuiltIns,
+                        size = 40.dp,
+                        accentColor = activeAccent,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.RestartAlt,
+                            contentDescription = "Restore Built-in Films",
+                            tint = SilverColors.GlassTextSecondary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
             }
 
-            // Conditional optical B&W light filters for Pan 400 only
-            if (selectedStock.supportsBwFilters) {
+            // Conditional optical B&W light filters for Pan 400 or B&W custom DNG filters
+            if (activePreset.supportsBwFilters) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceEvenly,

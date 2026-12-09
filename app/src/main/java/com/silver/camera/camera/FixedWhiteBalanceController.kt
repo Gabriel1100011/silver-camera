@@ -24,6 +24,8 @@ object FixedWhiteBalanceController {
         wbMode: WhiteBalanceMode,
         customKelvin: Int,
         availableAwbModes: IntArray,
+        fixedKelvinOverride: Int? = null,
+        awbTargetOverride: AwbTarget? = null,
     ): WbApplyResult {
         return when (wbMode) {
             WhiteBalanceMode.AUTO -> {
@@ -50,7 +52,13 @@ object FixedWhiteBalanceController {
                 )
             }
 
-            WhiteBalanceMode.FILM -> applyForFilm(builder, filmStock, availableAwbModes)
+            WhiteBalanceMode.FILM -> applyForFilm(
+                builder = builder,
+                filmStock = filmStock,
+                availableAwbModes = availableAwbModes,
+                fixedKelvinOverride = fixedKelvinOverride,
+                awbTargetOverride = awbTargetOverride,
+            )
         }
     }
 
@@ -58,8 +66,22 @@ object FixedWhiteBalanceController {
         builder: CaptureRequest.Builder,
         filmStock: FilmStock,
         availableAwbModes: IntArray,
+        fixedKelvinOverride: Int? = null,
+        awbTargetOverride: AwbTarget? = null,
     ): WbApplyResult {
-        return when (filmStock.awbTarget) {
+        if (fixedKelvinOverride != null) {
+            val hasDaylight = availableAwbModes.contains(CaptureRequest.CONTROL_AWB_MODE_DAYLIGHT)
+            builder.set(
+                CaptureRequest.CONTROL_AWB_MODE,
+                if (hasDaylight) CaptureRequest.CONTROL_AWB_MODE_DAYLIGHT else CaptureRequest.CONTROL_AWB_MODE_AUTO,
+            )
+            return WbApplyResult(
+                hardwareFixedApplied = hasDaylight,
+                fallbackShaderShift = WhiteBalanceMath.kelvinToShaderShift(fixedKelvinOverride),
+            )
+        }
+        val target = awbTargetOverride ?: filmStock.awbTarget
+        return when (target) {
             AwbTarget.DAYLIGHT_5500K -> {
                 if (availableAwbModes.contains(CaptureRequest.CONTROL_AWB_MODE_DAYLIGHT)) {
                     builder.set(
@@ -72,7 +94,7 @@ object FixedWhiteBalanceController {
                         CaptureRequest.CONTROL_AWB_MODE,
                         CaptureRequest.CONTROL_AWB_MODE_AUTO,
                     )
-                    val shift = if (filmStock == FilmStock.COLOR_200) 0.2f else 0f
+                    val shift = if (awbTargetOverride == null && filmStock == FilmStock.COLOR_200) 0.2f else 0f
                     WbApplyResult(hardwareFixedApplied = false, fallbackShaderShift = shift)
                 }
             }

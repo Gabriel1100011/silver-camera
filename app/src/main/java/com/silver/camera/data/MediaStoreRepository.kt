@@ -30,6 +30,9 @@ data class PhotoExifMetadata(
     val iso: Int,
     val focalLength35mm: Float,
     val whiteBalanceSummary: String,
+    val filmDisplayName: String = filmStock.displayName,
+    val supportsBwFilters: Boolean = filmStock.supportsBwFilters,
+    val halationEnabled: Boolean = false,
 )
 
 /**
@@ -143,20 +146,22 @@ class MediaStoreRepository(private val context: Context) {
             metadata.focalLength35mm.roundToInt().coerceAtLeast(1).toString(),
         )
 
-        val filterDesc = if (metadata.filmStock.supportsBwFilters &&
+        val filterDesc = if (metadata.supportsBwFilters &&
             metadata.bwFilter != BwLightFilter.NONE
         ) {
             " (${metadata.bwFilter.displayName})"
         } else {
             ""
         }
-        val description = "${metadata.filmStock.displayName}$filterDesc · ${metadata.aspectFrame.label}"
+        val halationDesc = if (metadata.halationEnabled) " · Halation" else ""
+        val description = "${metadata.filmDisplayName}$filterDesc$halationDesc · ${metadata.aspectFrame.label}"
         exif.setAttribute(ExifInterface.TAG_IMAGE_DESCRIPTION, description)
         exif.setAttribute(
             ExifInterface.TAG_USER_COMMENT,
-            "Film=${metadata.filmStock.displayName}; WB=${metadata.whiteBalanceSummary}; " +
-                "Filter=${metadata.bwFilter.displayName}; Frame=${metadata.aspectFrame.label}; " +
-                "Mode=${metadata.exposureMode.name}; Eq35mm=${metadata.focalLength35mm.roundToInt()}mm",
+            "Film=${metadata.filmDisplayName}; WB=${metadata.whiteBalanceSummary}; " +
+                "Filter=${metadata.bwFilter.displayName}; Halation=${metadata.halationEnabled}; " +
+                "Frame=${metadata.aspectFrame.label}; Mode=${metadata.exposureMode.name}; " +
+                "Eq35mm=${metadata.focalLength35mm.roundToInt()}mm",
         )
         exif.saveAttributes()
     }

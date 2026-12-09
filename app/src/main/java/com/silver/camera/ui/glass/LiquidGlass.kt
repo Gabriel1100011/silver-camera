@@ -3,9 +3,11 @@ package com.silver.camera.ui.glass
 import android.graphics.RuntimeShader
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Box
@@ -127,10 +129,12 @@ fun Modifier.liquidGlassSurface(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun LiquidGlassPill(
     modifier: Modifier = Modifier,
     onClick: (() -> Unit)? = null,
+    onLongClick: (() -> Unit)? = null,
     accentColor: Color = Color.White,
     isActive: Boolean = false,
     contentPadding: PaddingValues = PaddingValues(horizontal = 13.dp, vertical = 7.dp),
@@ -171,7 +175,14 @@ fun LiquidGlassPill(
             .clip(RoundedCornerShape(999.dp))
             .then(glassModifier)
             .then(
-                if (onClick != null) {
+                if (onClick != null && onLongClick != null) {
+                    Modifier.combinedClickable(
+                        interactionSource = interactionSource,
+                        indication = null,
+                        onClick = onClick,
+                        onLongClick = onLongClick,
+                    )
+                } else if (onClick != null) {
                     Modifier.clickable(
                         interactionSource = interactionSource,
                         indication = null,
