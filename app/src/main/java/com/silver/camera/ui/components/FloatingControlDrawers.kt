@@ -1,0 +1,631 @@
+package com.silver.camera.ui.components
+
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.silver.camera.model.ActiveDrawer
+import com.silver.camera.model.AspectFrame
+import com.silver.camera.model.BwLightFilter
+import com.silver.camera.model.CameraUiState
+import com.silver.camera.model.ExposureLimitState
+import com.silver.camera.model.ExposureMode
+import com.silver.camera.model.FilmStock
+import com.silver.camera.model.FocalLengthMath
+import com.silver.camera.model.ShutterSpeedStop
+import com.silver.camera.model.ShutterSpeedTable
+import com.silver.camera.ui.glass.LiquidGlassPanel
+import com.silver.camera.ui.glass.LiquidGlassPill
+import com.silver.camera.ui.theme.SilverColors
+import kotlin.math.abs
+import kotlin.math.roundToInt
+
+/**
+ * Renders the single active floating liquid-glass drawer above the bottom dock.
+ */
+@Composable
+fun FloatingControlDrawers(
+    uiState: CameraUiState,
+    onSelectFilm: (FilmStock) -> Unit,
+    onSelectBwFilter: (BwLightFilter) -> Unit,
+    onSelectAspectFrame: (AspectFrame) -> Unit,
+    onSelectExposureMode: (ExposureMode) -> Unit,
+    onEvChanged: (Float) -> Unit,
+    onShutterStopSelected: (ShutterSpeedStop) -> Unit,
+    onFocalLengthDragged: (Float) -> Unit,
+    onPrimeSelected: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val filmAccent = Color(uiState.filmStock.accentColorArgb)
+
+    AnimatedContent(
+        targetState = uiState.activeDrawer,
+        transitionSpec = {
+            (fadeIn() + slideInVertically { it / 5 }) togetherWith
+                (fadeOut() + slideOutVertically { it / 5 })
+        },
+        label = "activeDrawer",
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp),
+    ) { drawer ->
+        when (drawer) {
+            ActiveDrawer.NONE -> Spacer(modifier = Modifier.height(0.dp))
+
+            ActiveDrawer.FILM -> FilmDrawer(
+                selectedStock = uiState.filmStock,
+                selectedFilter = uiState.bwFilter,
+                iconRotationDegrees = uiState.iconRotationDegrees,
+                onSelectFilm = onSelectFilm,
+                onSelectBwFilter = onSelectBwFilter,
+            )
+
+            ActiveDrawer.EXPOSURE -> ExposureDrawer(
+                uiState = uiState,
+                accentColor = filmAccent,
+                onSelectExposureMode = onSelectExposureMode,
+                onEvChanged = onEvChanged,
+                onShutterStopSelected = onShutterStopSelected,
+            )
+
+            ActiveDrawer.ZOOM -> ZoomDrawer(
+                uiState = uiState,
+                accentColor = filmAccent,
+                onFocalLengthDragged = onFocalLengthDragged,
+                onPrimeSelected = onPrimeSelected,
+            )
+
+            ActiveDrawer.FRAME -> FrameDrawer(
+                selectedFrame = uiState.aspectFrame,
+                accentColor = filmAccent,
+                iconRotationDegrees = uiState.iconRotationDegrees,
+                onSelectAspectFrame = onSelectAspectFrame,
+            )
+        }
+    }
+}
+
+@Composable
+private fun FilmDrawer(
+    selectedStock: FilmStock,
+    selectedFilter: BwLightFilter,
+    iconRotationDegrees: Float,
+    onSelectFilm: (FilmStock) -> Unit,
+    onSelectBwFilter: (BwLightFilter) -> Unit,
+) {
+    LiquidGlassPanel(
+        accentColor = Color(selectedStock.accentColorArgb),
+        accentStrength = 0.22f,
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                FilmStock.entries.forEach { stock ->
+                    val isSelected = stock == selectedStock
+                    val accent = Color(stock.accentColorArgb)
+                    LiquidGlassPill(
+                        onClick = { onSelectFilm(stock) },
+                        accentColor = accent,
+                        isActive = isSelected,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(7.dp)
+                                        .clip(CircleShape)
+                                        .background(accent),
+                                )
+                                Text(
+                                    text = stock.shortLabel,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = SilverColors.GlassTextPrimary,
+                                )
+                            }
+                            Text(
+                                text = stock.wbLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (isSelected) accent else SilverColors.GlassTextMuted,
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Conditional optical B&W light filters for Pan 400 only
+            if (selectedStock.supportsBwFilters) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    BwLightFilter.entries.forEach { filter ->
+                        val isSelected = filter == selectedFilter
+                        val filterColor = Color(filter.tintColorArgb)
+                        LiquidGlassPill(
+                            onClick = { onSelectBwFilter(filter) },
+                            accentColor = filterColor,
+                            isActive = isSelected,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 7.dp),
+                        ) {
+                            RotatingContent(rotationDegrees = iconRotationDegrees) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(8.dp)
+                                            .clip(CircleShape)
+                                            .background(
+                                                if (filter == BwLightFilter.NONE) {
+                                                    Color.Transparent
+                                                } else {
+                                                    filterColor
+                                                },
+                                            )
+                                            .border(1.dp, filterColor, CircleShape),
+                                    )
+                                    Text(
+                                        text = filter.displayName.substringBefore(" "),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = if (isSelected) {
+                                            SilverColors.GlassTextPrimary
+                                        } else {
+                                            SilverColors.GlassTextSecondary
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ExposureDrawer(
+    uiState: CameraUiState,
+    accentColor: Color,
+    onSelectExposureMode: (ExposureMode) -> Unit,
+    onEvChanged: (Float) -> Unit,
+    onShutterStopSelected: (ShutterSpeedStop) -> Unit,
+) {
+    LiquidGlassPanel(
+        accentColor = accentColor,
+        accentStrength = 0.18f,
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    LiquidGlassPill(
+                        onClick = { onSelectExposureMode(ExposureMode.AUTO) },
+                        accentColor = accentColor,
+                        isActive = uiState.exposureMode == ExposureMode.AUTO,
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                    ) {
+                        Text(
+                            text = "AUTO",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = SilverColors.GlassTextPrimary,
+                        )
+                    }
+                    LiquidGlassPill(
+                        onClick = { onSelectExposureMode(ExposureMode.SHUTTER_PRIORITY) },
+                        accentColor = accentColor,
+                        isActive = uiState.exposureMode == ExposureMode.SHUTTER_PRIORITY,
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                    ) {
+                        Text(
+                            text = "SHUTTER",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = SilverColors.GlassTextPrimary,
+                        )
+                    }
+                }
+
+                // Live shutter + ISO telemetry + exposure limit badge
+                val limitColor = when (uiState.exposureLimitState) {
+                    ExposureLimitState.OPTIMAL -> SilverColors.GlassTextSecondary
+                    ExposureLimitState.UNDEREXPOSED -> SilverColors.WarningAmber
+                    ExposureLimitState.OVEREXPOSED -> SilverColors.AlertCrimson
+                }
+                val shutterText = if (uiState.exposureMode == ExposureMode.SHUTTER_PRIORITY) {
+                    uiState.selectedShutterStop.label
+                } else {
+                    ShutterSpeedTable.formatShutterSpeed(uiState.liveShutterNs)
+                }
+                val limitSuffix = when (uiState.exposureLimitState) {
+                    ExposureLimitState.OPTIMAL -> ""
+                    ExposureLimitState.UNDEREXPOSED -> " · LOW"
+                    ExposureLimitState.OVEREXPOSED -> " · CLIP"
+                }
+                Text(
+                    text = "$shutterText · ISO ${uiState.meteredIso}$limitSuffix",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = limitColor,
+                )
+            }
+
+            // EV Compensation Haptic Slider (-2.0 .. +2.0 EV)
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = "EV COMP",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = SilverColors.GlassTextMuted,
+                    )
+                    Text(
+                        text = ShutterSpeedTable.formatEv(uiState.evCompensation),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = accentColor,
+                    )
+                }
+                EvCompensationRuler(
+                    ev = uiState.evCompensation,
+                    minEv = uiState.capabilities.minEv,
+                    maxEv = uiState.capabilities.maxEv,
+                    accentColor = accentColor,
+                    onEvChanged = onEvChanged,
+                )
+            }
+
+            // Shutter Speed Priority Ruler
+            if (uiState.exposureMode == ExposureMode.SHUTTER_PRIORITY) {
+                val stops = uiState.capabilities.supportedShutterStops
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = "SHUTTER SPEED",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = SilverColors.GlassTextMuted,
+                        )
+                        Text(
+                            text = uiState.selectedShutterStop.label,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = accentColor,
+                        )
+                    }
+                    ShutterSpeedRuler(
+                        stops = stops,
+                        selectedStop = uiState.selectedShutterStop,
+                        accentColor = accentColor,
+                        onStopSelected = onShutterStopSelected,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun EvCompensationRuler(
+    ev: Float,
+    minEv: Float,
+    maxEv: Float,
+    accentColor: Color,
+    onEvChanged: (Float) -> Unit,
+) {
+    var widthPx by remember { mutableFloatStateOf(1f) }
+    val span = (maxEv - minEv).coerceAtLeast(1f)
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(34.dp)
+            .onSizeChanged { widthPx = it.width.toFloat().coerceAtLeast(1f) }
+            .pointerInput(minEv, maxEv) {
+                detectHorizontalDragGestures { change, _ ->
+                    change.consume()
+                    val frac = (change.position.x / widthPx).coerceIn(0f, 1f)
+                    val raw = minEv + frac * span
+                    val snapped = (raw * 3f).roundToInt() / 3f
+                    onEvChanged(snapped.coerceIn(minEv, maxEv))
+                }
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Canvas(modifier = Modifier.fillMaxWidth().height(26.dp)) {
+            val totalTicks = ((span * 3f).roundToInt()).coerceAtLeast(6)
+            for (i in 0..totalTicks) {
+                val x = (i.toFloat() / totalTicks.toFloat()) * size.width
+                val isMajor = i % 3 == 0
+                val tickH = if (isMajor) 14.dp.toPx() else 7.dp.toPx()
+                drawLine(
+                    color = if (isMajor) Color.White.copy(alpha = 0.55f) else Color.White.copy(alpha = 0.25f),
+                    start = Offset(x, size.height - tickH),
+                    end = Offset(x, size.height),
+                    strokeWidth = if (isMajor) 1.5.dp.toPx() else 1.dp.toPx(),
+                )
+            }
+            val indicatorX = ((ev - minEv) / span).coerceIn(0f, 1f) * size.width
+            drawLine(
+                color = accentColor,
+                start = Offset(indicatorX, 0f),
+                end = Offset(indicatorX, size.height),
+                strokeWidth = 2.4.dp.toPx(),
+            )
+        }
+    }
+}
+
+@Composable
+private fun ShutterSpeedRuler(
+    stops: List<ShutterSpeedStop>,
+    selectedStop: ShutterSpeedStop,
+    accentColor: Color,
+    onStopSelected: (ShutterSpeedStop) -> Unit,
+) {
+    var widthPx by remember { mutableFloatStateOf(1f) }
+    val selectedIdx = stops.indexOfFirst { it.exposureTimeNs == selectedStop.exposureTimeNs }
+        .coerceAtLeast(0)
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(38.dp)
+            .onSizeChanged { widthPx = it.width.toFloat().coerceAtLeast(1f) }
+            .pointerInput(stops) {
+                detectHorizontalDragGestures { change, _ ->
+                    change.consume()
+                    val frac = (change.position.x / widthPx).coerceIn(0f, 1f)
+                    val idx = (frac * (stops.size - 1)).roundToInt().coerceIn(0, stops.lastIndex)
+                    onStopSelected(stops[idx])
+                }
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            stops.forEachIndexed { idx, stop ->
+                val isSelected = idx == selectedIdx
+                val showLabel = isSelected || idx == 0 || idx == stops.lastIndex || idx % 3 == 0
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable { onStopSelected(stop) }
+                        .padding(horizontal = 3.dp, vertical = 6.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (showLabel) {
+                        Text(
+                            text = stop.label,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                            color = if (isSelected) accentColor else SilverColors.GlassTextMuted,
+                        )
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .width(1.5.dp)
+                                .height(8.dp)
+                                .background(Color.White.copy(alpha = 0.25f)),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ZoomDrawer(
+    uiState: CameraUiState,
+    accentColor: Color,
+    onFocalLengthDragged: (Float) -> Unit,
+    onPrimeSelected: (Int) -> Unit,
+) {
+    val range = uiState.capabilities.focalLengthRangeMm
+    val primes = uiState.capabilities.primeStopsMm
+    val span = (range.endInclusive - range.start).coerceAtLeast(1f)
+    var widthPx by remember { mutableFloatStateOf(1f) }
+
+    LiquidGlassPanel(
+        accentColor = accentColor,
+        accentStrength = 0.18f,
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "35MM EQUIV",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = SilverColors.GlassTextMuted,
+                )
+                Text(
+                    text = FocalLengthMath.formatFocalLength(uiState.focalLengthMm),
+                    style = MaterialTheme.typography.titleMedium,
+                    color = accentColor,
+                )
+            }
+
+            // Continuous haptic focal-length ruler
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(34.dp)
+                    .onSizeChanged { widthPx = it.width.toFloat().coerceAtLeast(1f) }
+                    .pointerInput(range) {
+                        detectHorizontalDragGestures { change, _ ->
+                            change.consume()
+                            val frac = (change.position.x / widthPx).coerceIn(0f, 1f)
+                            val rawMm = range.start + frac * span
+                            onFocalLengthDragged(rawMm)
+                        }
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                Canvas(modifier = Modifier.fillMaxWidth().height(26.dp)) {
+                    val steps = 32
+                    for (i in 0..steps) {
+                        val x = (i.toFloat() / steps.toFloat()) * size.width
+                        val major = i % 4 == 0
+                        val h = if (major) 14.dp.toPx() else 7.dp.toPx()
+                        drawLine(
+                            color = if (major) Color.White.copy(alpha = 0.50f) else Color.White.copy(alpha = 0.22f),
+                            start = Offset(x, size.height - h),
+                            end = Offset(x, size.height),
+                            strokeWidth = if (major) 1.4.dp.toPx() else 1.dp.toPx(),
+                        )
+                    }
+                    // Classic prime markers
+                    primes.forEach { prime ->
+                        val px = ((prime - range.start) / span).coerceIn(0f, 1f) * size.width
+                        drawCircle(
+                            color = Color.White.copy(alpha = 0.72f),
+                            radius = 2.2.dp.toPx(),
+                            center = Offset(px, 3.dp.toPx()),
+                        )
+                    }
+                    // Active needle
+                    val needleX = ((uiState.focalLengthMm - range.start) / span).coerceIn(0f, 1f) * size.width
+                    drawLine(
+                        color = accentColor,
+                        start = Offset(needleX, 0f),
+                        end = Offset(needleX, size.height),
+                        strokeWidth = 2.5.dp.toPx(),
+                    )
+                }
+            }
+
+            // Quick-tap classic prime stops
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+            ) {
+                primes.forEach { prime ->
+                    val isNearPrime = abs(uiState.focalLengthMm - prime) <= 0.6f
+                    LiquidGlassPill(
+                        onClick = { onPrimeSelected(prime) },
+                        accentColor = accentColor,
+                        isActive = isNearPrime,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 5.dp),
+                    ) {
+                        Text(
+                            text = "$prime",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (isNearPrime) accentColor else SilverColors.GlassTextSecondary,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FrameDrawer(
+    selectedFrame: AspectFrame,
+    accentColor: Color,
+    iconRotationDegrees: Float,
+    onSelectAspectFrame: (AspectFrame) -> Unit,
+) {
+    LiquidGlassPanel(
+        accentColor = accentColor,
+        accentStrength = 0.16f,
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            AspectFrame.entries.forEach { frame ->
+                val isSelected = frame == selectedFrame
+                LiquidGlassPill(
+                    onClick = { onSelectAspectFrame(frame) },
+                    accentColor = accentColor,
+                    isActive = isSelected,
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    RotatingContent(rotationDegrees = iconRotationDegrees) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            val boxW = 14.dp
+                            val boxH = (14f / (frame.shortSide / frame.longSide)).coerceIn(10f, 22f).dp
+                            Box(
+                                modifier = Modifier
+                                    .size(width = boxW, height = boxH)
+                                    .border(
+                                        width = 1.2.dp,
+                                        color = if (isSelected) accentColor else SilverColors.GlassTextSecondary,
+                                        shape = RoundedCornerShape(2.dp),
+                                    ),
+                            )
+                            Text(
+                                text = frame.label,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (isSelected) SilverColors.GlassTextPrimary else SilverColors.GlassTextSecondary,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

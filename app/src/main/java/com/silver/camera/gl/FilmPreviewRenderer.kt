@@ -1,0 +1,380 @@
+package com.silver.camera.gl
+
+import android.graphics.SurfaceTexture
+import android.opengl.EGL14
+import android.opengl.EGLConfig
+import android.opengl.EGLContext
+import android.opengl.EGLDisplay
+import android.opengl.EGLSurface
+import android.opengl.GLES11Ext
+import android.opengl.GLES30
+import android.os.Handler
+import android.os.HandlerThread
+import android.util.Log
+import android.view.TextureView
+import com.silver.camera.model.AspectCropMath
+import com.silver.camera.model.FilmStock
+import java.nio.FloatBuffer
+import kotlin.math.min
+
+/**
+ * Dedicated EGL14 + OpenGL ES 3.0 preview renderer driving a [TextureView]
+ * from Camera2's external OES [SurfaceTexture].
+ */
+class FilmPreviewRenderer(
+    private val onCameraSurfaceReady: (SurfaceTexture) -> Unit,
+    private val onCameraSurfaceDestroyed: () -> Unit,
+) : TextureView.SurfaceTextureListener {
+
+    companion object {
+        private const val TAG = "FilmPreviewRenderer"
+        private const val EGL_OPENGL_ES3_BIT = 0x0040
+    }
+
+    @Volatile
+    private var config: FilmRenderConfig = FilmRenderConfig()
+
+    private var renderThread: HandlerThread? = null
+    private var renderHandler: Handler? = null
+
+    private var eglDisplay: EGLDisplay = EGL14.EGL_NO_DISPLAY
+    private var eglContext: EGLContext = EGL14.EGL_NO_CONTEXT
+    private var eglSurface: EGLSurface = EGL14.EGL_NO_SURFACE
+
+    private var surfaceWidth: Int = 0
+    private var surfaceHeight: Int = 0
+
+    private var oesTextureId: Int = 0
+    private var cameraSurfaceTexture: SurfaceTexture? = null
+    private val texMatrix = FloatArray(16)
+    private var frameCounter: Int = 0
+
+    private var quadBuffer: FloatBuffer? = null
+    private var extractProgram: Int = 0
+    private var blurProgram: Int = 0
+    private var compositeProgram: Int = 0
+
+    private var halationFboA: FboTarget? = null
+    private var halationFboB: FboTarget? = null
+
+    fun updateConfig(newConfig: FilmRenderConfig) {
+        config = newConfig
+        renderHandler?.post {
+            if (eglSurface != EGL14.EGL_NO_SURFACE) {
+                drawFrame(updateTexImage = false)
+            }
+        }
+    }
+
+    override fun onSurfaceTextureAvailable(surface: SurfaceTexture, width: Int, height: Int) {
+        surfaceWidth = width
+        surfaceHeight = height
+        val thread = HandlerThread("SilverGlPreview").apply { start() }
+        renderThread = thread
+        val handler = Handler(thread.looper)
+        renderHandler = handler
+
+        handler.post {
+            initEglAndGl(surface, width, height)
+        }
+    }
+
+    override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, width: Int, height: Int) {
+        renderHandler?.post {
+            surfaceWidth = width
+            surfaceHeight = height
+            resizeHalationFbos(width, height)
+            if (eglSurface != EGL14.EGL_NO_SURFACE) {
+                drawFrame(updateTexImage = false)
+            }
+        }
+    }
+
+    override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
+        onCameraSurfaceDestroyed()
+        val handler = renderHandler
+        val thread = renderThread
+        renderHandler = null
+        renderThread = null
+
+        if (handler != null && thread != null) {
+            handler.post {
+                releaseGlAndEgl()
+                thread.quitSafely()
+            }
+        }
+        return true
+    }
+
+    override fun onSurfaceTextureUpdated(surface: SurfaceTexture) = Unit
+
+    private fun initEglAndGl(outputSurface: SurfaceTexture, width: Int, height: Int) {
+        eglDisplay = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
+        val version = IntArray(2)
+        if (!EGL14.eglInitialize(eglDisplay, version, 0, version, 1)) {
+            Log.e(TAG, "eglInitialize failed")
+            return
+        }
+
+        val configAttribs = intArrayOf(
+            EGL14.EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT,
+            EGL14.EGL_RED_SIZE, 8,
+            EGL14.EGL_GREEN_SIZE, 8,
+            EGL14.EGL_BLUE_SIZE, 8,
+            EGL14.EGL_ALPHA_SIZE, 8,
+            EGL14.EGL_NONE,
+        )
+        val configs = arrayOfNulls<EGLConfig>(1)
+        val numConfigs = IntArray(1)
+        EGL14.eglChooseConfig(eglDisplay, configAttribs, 0, configs, 0, 1, numConfigs, 0)
+        val eglConfig = configs[0] ?: run {
+            Log.e(TAG, "No EGLConfig found")
+            return
+        }
+
+        val ctxAttribs = intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 3, EGL14.EGL_NONE)
+        eglContext = EGL14.eglCreateContext(eglDisplay, eglConfig, EGL14.EGL_NO_CONTEXT, ctxAttribs, 0)
+        val surfaceAttribs = intArrayOf(EGL14.EGL_NONE)
+        eglSurface = EGL14.eglCreateWindowSurface(eglDisplay, eglConfig, outputSurface, surfaceAttribs, 0)
+
+        if (!EGL14.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)) {
+            Log.e(TAG, "eglMakeCurrent failed")
+            return
+        }
+
+        quadBuffer = GlProgramHelper.createQuadVertexBuffer()
+        extractProgram = GlProgramHelper.linkProgram(
+            FilmShaderSources.FULLSCREEN_VERT,
+            FilmShaderSources.halationExtractFragment(isExternalOes = true),
+        )
+        blurProgram = GlProgramHelper.linkProgram(
+            FilmShaderSources.FULLSCREEN_VERT,
+            FilmShaderSources.GAUSSIAN_BLUR_FRAG,
+        )
+        compositeProgram = GlProgramHelper.linkProgram(
+            FilmShaderSources.FULLSCREEN_VERT,
+            FilmShaderSources.filmCompositeFragment(isExternalOes = true, applyCropMask = true),
+        )
+
+        val texIds = IntArray(1)
+        GLES30.glGenTextures(1, texIds, 0)
+        oesTextureId = texIds[0]
+        GLES30.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTextureId)
+        GLES30.glTexParameteri(
+            GLES11Ext.GL_TEXTURE_EXTERNAL_OES,
+            GLES30.GL_TEXTURE_MIN_FILTER,
+            GLES30.GL_LINEAR,
+        )
+        GLES30.glTexParameteri(
+            GLES11Ext.GL_TEXTURE_EXTERNAL_OES,
+            GLES30.GL_TEXTURE_MAG_FILTER,
+            GLES30.GL_LINEAR,
+        )
+        GLES30.glTexParameteri(
+            GLES11Ext.GL_TEXTURE_EXTERNAL_OES,
+            GLES30.GL_TEXTURE_WRAP_S,
+            GLES30.GL_CLAMP_TO_EDGE,
+        )
+        GLES30.glTexParameteri(
+            GLES11Ext.GL_TEXTURE_EXTERNAL_OES,
+            GLES30.GL_TEXTURE_WRAP_T,
+            GLES30.GL_CLAMP_TO_EDGE,
+        )
+        GLES30.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, 0)
+
+        resizeHalationFbos(width, height)
+
+        val camSt = SurfaceTexture(oesTextureId).apply {
+            setOnFrameAvailableListener({
+                renderHandler?.post {
+                    if (eglSurface != EGL14.EGL_NO_SURFACE) {
+                        drawFrame(updateTexImage = true)
+                    }
+                }
+            }, renderHandler)
+        }
+        cameraSurfaceTexture = camSt
+        onCameraSurfaceReady(camSt)
+    }
+
+    private fun resizeHalationFbos(width: Int, height: Int) {
+        val quarterW = (width / 4).coerceAtLeast(32)
+        val quarterH = (height / 4).coerceAtLeast(32)
+        if (halationFboA?.width == quarterW && halationFboA?.height == quarterH) return
+        GlProgramHelper.deleteFboTarget(halationFboA)
+        GlProgramHelper.deleteFboTarget(halationFboB)
+        halationFboA = GlProgramHelper.createFboTarget(quarterW, quarterH)
+        halationFboB = GlProgramHelper.createFboTarget(quarterW, quarterH)
+    }
+
+    private fun drawFrame(updateTexImage: Boolean) {
+        val camSt = cameraSurfaceTexture ?: return
+        val qb = quadBuffer ?: return
+        if (surfaceWidth <= 0 || surfaceHeight <= 0) return
+
+        if (updateTexImage) {
+            try {
+                camSt.updateTexImage()
+                camSt.getTransformMatrix(texMatrix)
+            } catch (e: Throwable) {
+                Log.w(TAG, "updateTexImage skipped", e)
+                return
+            }
+        }
+
+        val currentCfg = config
+        val stock = currentCfg.filmStock
+        val fboA = halationFboA
+        val fboB = halationFboB
+
+        // Passes 1-3: Multi-pass CineStill 800T halation
+        if (stock == FilmStock.COLOR_NIGHT_800T && fboA != null && fboB != null &&
+            extractProgram != 0 && blurProgram != 0
+        ) {
+            // Pass 1: Bright highlight extract into fboA
+            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, fboA.fboId)
+            GLES30.glViewport(0, 0, fboA.width, fboA.height)
+            GLES30.glUseProgram(extractProgram)
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+            GLES30.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTextureId)
+            GLES30.glUniform1i(GLES30.glGetUniformLocation(extractProgram, "uSourceTex"), 0)
+            GLES30.glUniformMatrix4fv(
+                GLES30.glGetUniformLocation(extractProgram, "uTexMatrix"),
+                1,
+                false,
+                texMatrix,
+                0,
+            )
+            GlProgramHelper.drawFullscreenQuad(qb)
+
+            val shortEdge = min(fboA.width, fboA.height).toFloat().coerceAtLeast(1f)
+            val blurStepPx = (shortEdge * 0.014f).coerceAtLeast(1.2f)
+
+            // Pass 2: Horizontal Gaussian blur fboA -> fboB
+            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, fboB.fboId)
+            GLES30.glViewport(0, 0, fboB.width, fboB.height)
+            GLES30.glUseProgram(blurProgram)
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, fboA.texId)
+            GLES30.glUniform1i(GLES30.glGetUniformLocation(blurProgram, "uSourceTex"), 0)
+            GLES30.glUniform2f(
+                GLES30.glGetUniformLocation(blurProgram, "uDirection"),
+                blurStepPx / fboA.width.toFloat(),
+                0f,
+            )
+            GlProgramHelper.drawFullscreenQuad(qb)
+
+            // Pass 3: Vertical Gaussian blur fboB -> fboA
+            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, fboA.fboId)
+            GLES30.glViewport(0, 0, fboA.width, fboA.height)
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, fboB.texId)
+            GLES30.glUniform2f(
+                GLES30.glGetUniformLocation(blurProgram, "uDirection"),
+                0f,
+                blurStepPx / fboB.height.toFloat(),
+            )
+            GlProgramHelper.drawFullscreenQuad(qb)
+        }
+
+        // Pass 4: Film composite to screen
+        if (compositeProgram == 0) return
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
+        GLES30.glViewport(0, 0, surfaceWidth, surfaceHeight)
+        GLES30.glUseProgram(compositeProgram)
+
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+        GLES30.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTextureId)
+        GLES30.glUniform1i(GLES30.glGetUniformLocation(compositeProgram, "uCameraTex"), 0)
+
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE1)
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, fboA?.texId ?: 0)
+        GLES30.glUniform1i(GLES30.glGetUniformLocation(compositeProgram, "uHalationTex"), 1)
+
+        GLES30.glUniformMatrix4fv(
+            GLES30.glGetUniformLocation(compositeProgram, "uTexMatrix"),
+            1,
+            false,
+            texMatrix,
+            0,
+        )
+        GLES30.glUniform1i(GLES30.glGetUniformLocation(compositeProgram, "uFilmId"), stock.shaderId)
+        GLES30.glUniform3f(
+            GLES30.glGetUniformLocation(compositeProgram, "uBwFilterWeights"),
+            currentCfg.bwFilter.redWeight,
+            currentCfg.bwFilter.greenWeight,
+            currentCfg.bwFilter.blueWeight,
+        )
+        GLES30.glUniform1f(
+            GLES30.glGetUniformLocation(compositeProgram, "uHalationStrength"),
+            stock.halationStrength,
+        )
+        GLES30.glUniform1f(
+            GLES30.glGetUniformLocation(compositeProgram, "uGrainStrength"),
+            stock.grainStrength,
+        )
+        GLES30.glUniform1f(
+            GLES30.glGetUniformLocation(compositeProgram, "uFallbackWbShift"),
+            currentCfg.fallbackWbShift,
+        )
+
+        val crop = AspectCropMath.computeNormalizedCropRect(
+            sourceAspectRatio = surfaceWidth.toFloat() / surfaceHeight.toFloat(),
+            frame = currentCfg.aspectFrame,
+        )
+        GLES30.glUniform4f(
+            GLES30.glGetUniformLocation(compositeProgram, "uCropRect"),
+            crop.left,
+            crop.top,
+            crop.right,
+            crop.bottom,
+        )
+        GLES30.glUniform2f(
+            GLES30.glGetUniformLocation(compositeProgram, "uFrameSize"),
+            surfaceWidth.toFloat(),
+            surfaceHeight.toFloat(),
+        )
+        frameCounter = (frameCounter + 1) % 1024
+        GLES30.glUniform1f(
+            GLES30.glGetUniformLocation(compositeProgram, "uGrainSeed"),
+            (frameCounter * 0.137f) + 1.0f,
+        )
+
+        GlProgramHelper.drawFullscreenQuad(qb)
+        EGL14.eglSwapBuffers(eglDisplay, eglSurface)
+    }
+
+    private fun releaseGlAndEgl() {
+        cameraSurfaceTexture?.release()
+        cameraSurfaceTexture = null
+        if (oesTextureId != 0) {
+            GLES30.glDeleteTextures(1, intArrayOf(oesTextureId), 0)
+            oesTextureId = 0
+        }
+        GlProgramHelper.deleteFboTarget(halationFboA)
+        GlProgramHelper.deleteFboTarget(halationFboB)
+        halationFboA = null
+        halationFboB = null
+
+        if (extractProgram != 0) GLES30.glDeleteProgram(extractProgram)
+        if (blurProgram != 0) GLES30.glDeleteProgram(blurProgram)
+        if (compositeProgram != 0) GLES30.glDeleteProgram(compositeProgram)
+        extractProgram = 0
+        blurProgram = 0
+        compositeProgram = 0
+
+        if (eglDisplay != EGL14.EGL_NO_DISPLAY) {
+            EGL14.eglMakeCurrent(
+                eglDisplay,
+                EGL14.EGL_NO_SURFACE,
+                EGL14.EGL_NO_SURFACE,
+                EGL14.EGL_NO_CONTEXT,
+            )
+            if (eglSurface != EGL14.EGL_NO_SURFACE) EGL14.eglDestroySurface(eglDisplay, eglSurface)
+            if (eglContext != EGL14.EGL_NO_CONTEXT) EGL14.eglDestroyContext(eglDisplay, eglContext)
+            EGL14.eglTerminate(eglDisplay)
+        }
+        eglSurface = EGL14.EGL_NO_SURFACE
+        eglContext = EGL14.EGL_NO_CONTEXT
+        eglDisplay = EGL14.EGL_NO_DISPLAY
+    }
+}

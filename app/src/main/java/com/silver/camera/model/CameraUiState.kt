@@ -1,0 +1,103 @@
+package com.silver.camera.model
+
+import android.net.Uri
+
+enum class FlashMode {
+    OFF,
+    AUTO,
+    ON;
+
+    fun next(): FlashMode {
+        val all = entries
+        return all[(ordinal + 1) % all.size]
+    }
+}
+
+enum class GridOverlayMode {
+    OFF,
+    RULE_OF_THIRDS,
+    CROSSHAIR;
+
+    fun next(): GridOverlayMode {
+        val all = entries
+        return all[(ordinal + 1) % all.size]
+    }
+}
+
+enum class ActiveDrawer {
+    NONE,
+    FILM,
+    EXPOSURE,
+    ZOOM,
+    FRAME,
+}
+
+enum class LensFacing {
+    BACK,
+    FRONT,
+}
+
+data class FocusIndicatorState(
+    val xFraction: Float,
+    val yFraction: Float,
+    val isLocked: Boolean,
+    val id: Long,
+)
+
+data class CameraCapabilities(
+    val base35mmFocalLength: Float = FocalLengthMath.DEFAULT_BASE_35MM,
+    val minZoomRatio: Float = 1.0f,
+    val maxZoomRatio: Float = 5.0f,
+    val evMinIndex: Int = -6,
+    val evMaxIndex: Int = 6,
+    val evStep: Float = 1f / 3f,
+    val exposureTimeMinNs: Long = 250_000L,
+    val exposureTimeMaxNs: Long = 1_000_000_000L,
+    val isoMin: Int = 50,
+    val isoMax: Int = 3200,
+    val supportsManualSensor: Boolean = true,
+    val hasFlash: Boolean = true,
+    val hasFrontCamera: Boolean = true,
+    val supportedShutterStops: List<ShutterSpeedStop> = ShutterSpeedTable.ALL_STOPS,
+) {
+    val focalLengthRangeMm: ClosedFloatingPointRange<Float>
+        get() = FocalLengthMath.focalLengthRangeMm(
+            base35mm = base35mmFocalLength,
+            minZoomRatio = minZoomRatio,
+            maxZoomRatio = maxZoomRatio,
+        )
+
+    val primeStopsMm: List<Int>
+        get() = FocalLengthMath.availablePrimeStops(focalLengthRangeMm)
+
+    val minEv: Float get() = (evMinIndex * evStep).coerceAtLeast(-2.0f)
+    val maxEv: Float get() = (evMaxIndex * evStep).coerceAtMost(2.0f)
+}
+
+data class CameraUiState(
+    val filmStock: FilmStock = FilmStock.COLOR_200,
+    val bwFilter: BwLightFilter = BwLightFilter.NONE,
+    val aspectFrame: AspectFrame = AspectFrame.RATIO_3_2,
+    val exposureMode: ExposureMode = ExposureMode.AUTO,
+    val evCompensation: Float = 0.0f,
+    val selectedShutterStop: ShutterSpeedStop = ShutterSpeedTable.nearestStop(8_000_000L),
+    val meteredIso: Int = 200,
+    val liveShutterNs: Long = 8_000_000L,
+    val exposureLimitState: ExposureLimitState = ExposureLimitState.OPTIMAL,
+    val focalLengthMm: Float = 24.0f,
+    val zoomRatio: Float = 1.0f,
+    val flashMode: FlashMode = FlashMode.OFF,
+    val gridOverlayMode: GridOverlayMode = GridOverlayMode.OFF,
+    val lensFacing: LensFacing = LensFacing.BACK,
+    val activeDrawer: ActiveDrawer = ActiveDrawer.NONE,
+    val capabilities: CameraCapabilities = CameraCapabilities(),
+    val snappedDeviceRotation: Int = 0,
+    val iconRotationDegrees: Float = 0f,
+    val lastPhotoUri: Uri? = null,
+    val lastPhotoThumbnailVersion: Long = 0L,
+    val isCapturing: Boolean = false,
+    val shutterFlashTick: Long = 0L,
+    val focusIndicator: FocusIndicatorState? = null,
+    val isAeAfLocked: Boolean = false,
+    val statusNotice: String? = null,
+)
