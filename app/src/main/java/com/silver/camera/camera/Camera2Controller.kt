@@ -6,6 +6,7 @@ import android.graphics.ImageFormat
 import android.graphics.Rect
 import android.graphics.SurfaceTexture
 import android.hardware.camera2.CameraCaptureSession
+import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraDevice
 import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CaptureRequest
@@ -144,6 +145,9 @@ class Camera2Controller(
 
     @Volatile
     private var lastAutoIso: Int = 200
+
+    @Volatile
+    private var lastAutoPostRawBoost: Int = 100
 
     @Volatile
     private var meteredIso: Int = 200
@@ -1031,6 +1035,9 @@ class Camera2Controller(
                     isoMin = info.capabilities.isoMin,
                     isoMax = info.capabilities.isoMax,
                 )
+                val boostRange = info.cameraCharacteristics.get(
+                    CameraCharacteristics.CONTROL_POST_RAW_SENSITIVITY_BOOST_RANGE,
+                )
                 val requests = brackets.mapIndexed { idx, bracket ->
                     device.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE).apply {
                         stillSurf?.let { addTarget(it) }
@@ -1041,6 +1048,12 @@ class Camera2Controller(
                         set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF)
                         set(CaptureRequest.SENSOR_EXPOSURE_TIME, bracket.exposureTimeNs)
                         set(CaptureRequest.SENSOR_SENSITIVITY, bracket.iso)
+                        if (boostRange != null) {
+                            set(
+                                CaptureRequest.CONTROL_POST_RAW_SENSITIVITY_BOOST,
+                                lastAutoPostRawBoost.coerceIn(boostRange.lower, boostRange.upper),
+                            )
+                        }
                         set(CaptureRequest.JPEG_QUALITY, 96.toByte())
                         set(CaptureRequest.JPEG_ORIENTATION, info.sensorOrientation)
                         setTag(idx)
@@ -1115,6 +1128,9 @@ class Camera2Controller(
             if (settings.exposureMode == ExposureMode.AUTO && expNs != null && iso != null) {
                 lastAutoExposureNs = expNs
                 lastAutoIso = iso
+                result.get(CaptureResult.CONTROL_POST_RAW_SENSITIVITY_BOOST)?.let {
+                    lastAutoPostRawBoost = it
+                }
                 onLiveExposureUpdated(iso, expNs, ExposureLimitState.OPTIMAL)
             }
 

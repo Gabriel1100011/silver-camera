@@ -168,5 +168,22 @@ class HdrAndFormatTest {
         assertTrue(compositeLin.contains("hdrHighlightShoulder(lin.r)"))
         assertFalse(compositeLin.contains("lin > vec3("))
         assertTrue(compositeLin.contains("color200MasterCurve"))
+
+        val alignCopy = FilmShaderSources.HDR_ALIGN_COPY_FRAG
+        assertTrue(alignCopy.contains("uShiftUv"))
+
+        val weightMap = FilmShaderSources.hdrWeightMapFragment()
+        assertTrue(weightMap.contains("uUnderTex"))
+        assertTrue(weightMap.contains("uAnchorTex"))
+        assertTrue(weightMap.contains("uOverTex"))
+        assertTrue(weightMap.contains("mertensScore"))
+
+        val downsample = FilmShaderSources.PYRAMID_DOWNSAMPLE_FRAG
+        assertTrue(downsample.contains("uTexelSize"))
+
+        val collapse = FilmShaderSources.HDR_PYRAMID_COLLAPSE_FRAG
+        assertTrue(collapse.contains("uIsCoarsest"))
+        assertTrue(collapse.contains("uPrevReconTex"))
+        assertTrue(collapse.contains("uWeightTex"))
     }
 }

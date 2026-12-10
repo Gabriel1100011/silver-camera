@@ -31,6 +31,179 @@ void main() {
 }
 """
 
+    const val HDR_ALIGN_COPY_FRAG = """#version 300 es
+precision highp float;
+
+in vec2 vTexCoord;
+out vec4 fragColor;
+
+uniform sampler2D uSourceTex;
+uniform vec2 uShiftUv;
+
+void main() {
+    vec2 uv = clamp(vTexCoord + uShiftUv, 0.0, 1.0);
+    fragColor = vec4(texture(uSourceTex, uv).rgb, 1.0);
+}
+"""
+
+    fun hdrWeightMapFragment(): String = """#version 300 es
+precision highp float;
+
+in vec2 vTexCoord;
+out vec4 fragColor;
+
+uniform sampler2D uUnderTex;
+uniform sampler2D uAnchorTex;
+uniform sampler2D uOverTex;
+uniform vec2 uTexelSize;
+uniform vec2 uUnderShiftUv;
+uniform vec2 uOverShiftUv;
+uniform float uUnderRatio;
+uniform float uOverRatio;
+
+float luminance(vec3 c) {
+    return dot(c, vec3(0.2126, 0.7152, 0.0722));
+}
+
+float localContrast(sampler2D tex, vec2 uv) {
+    float c = luminance(texture(tex, uv).rgb);
+    float l = luminance(texture(tex, uv - vec2(uTexelSize.x, 0.0)).rgb);
+    float r = luminance(texture(tex, uv + vec2(uTexelSize.x, 0.0)).rgb);
+    float d = luminance(texture(tex, uv - vec2(0.0, uTexelSize.y)).rgb);
+    float u = luminance(texture(tex, uv + vec2(0.0, uTexelSize.y)).rgb);
+    return abs(4.0 * c - (l + r + d + u));
+}
+
+float mertensScore(sampler2D tex, vec2 uv, vec3 c) {
+    float lum = luminance(c);
+    float contrast = localContrast(tex, uv) + 0.025;
+    float sat = length(c - vec3(lum)) + 0.06;
+    vec3 d = c - 0.50;
+    float wellExposed = exp(-dot(d, d) / (2.0 * 0.23 * 0.23)) + 0.012;
+    return contrast * sat * wellExposed;
+}
+
+void main() {
+    vec2 uv = vTexCoord;
+    vec3 sU = texture(uUnderTex, uv).rgb;
+    vec3 sA = texture(uAnchorTex, uv).rgb;
+    vec3 sO = texture(uOverTex, uv).rgb;
+
+    float wU = mertensScore(uUnderTex, uv, sU);
+    float wA = mertensScore(uAnchorTex, uv, sA);
+    float wO = mertensScore(uOverTex, uv, sO);
+
+    // Mask out shifted border pixels
+    vec2 rawUvU = uv + uUnderShiftUv;
+    vec2 rawUvO = uv + uOverShiftUv;
+    if (rawUvU.x < 0.0 || rawUvU.x > 1.0 || rawUvU.y < 0.0 || rawUvU.y > 1.0) wU = 0.0;
+    if (rawUvO.x < 0.0 || rawUvO.x > 1.0 || rawUvO.y < 0.0 || rawUvO.y > 1.0) wO = 0.0;
+
+    // Exposure-ratio deghosting: attenuate moving objects unless anchor is clipped/crushed
+    vec3 linU = pow(max(sU, 0.0), vec3(2.2));
+    vec3 linA = pow(max(sA, 0.0), vec3(2.2));
+    vec3 linO = pow(max(sO, 0.0), vec3(2.2));
+    vec3 radU = linU / max(uUnderRatio, 0.05);
+    vec3 radO = linO / max(uOverRatio, 0.05);
+    float anchorMax = max(sA.r, max(sA.g, sA.b));
+    float anchorMin = min(sA.r, min(sA.g, sA.b));
+    float anchorLum = luminance(sA);
+
+    float diffU = length(radU - linA) / max(length(linA), 0.08);
+    float diffO = length(radO - linA) / max(length(linA), 0.08);
+    float ghostU = (anchorMax > 0.85) ? 1.0 : (1.0 - smoothstep(0.40, 0.90, diffU));
+    float ghostO = (anchorMin < 0.08) ? 1.0 : (1.0 - smoothstep(0.40, 0.90, diffO));
+
+    wU *= ghostU;
+    wO *= ghostO;
+
+    // Strong highlight recovery from -2 EV when anchor highlights clip
+    if (anchorMax > 0.82) {
+        float hiMix = smoothstep(0.82, 0.98, anchorMax);
+        wU = mix(wU, max(wU, 1.35), hiMix);
+        wA *= (1.0 - 0.82 * hiMix);
+        wO *= (1.0 - 0.95 * hiMix);
+    }
+
+    // Controlled shadow detail pull from +1.5 EV while keeping deepest blacks rich
+    if (anchorLum < 0.22) {
+        float shMix = (1.0 - smoothstep(0.06, 0.22, anchorLum)) * smoothstep(0.015, 0.06, anchorLum);
+        wO = mix(wO, max(wO, 1.10 * ghostO), shMix);
+        wU *= (1.0 - 0.85 * shMix);
+    }
+
+    float sumW = max(wU + wA + wO, 0.0001);
+    fragColor = vec4(wU / sumW, wA / sumW, wO / sumW, 1.0);
+}
+"""
+
+    const val PYRAMID_DOWNSAMPLE_FRAG = """#version 300 es
+precision highp float;
+
+in vec2 vTexCoord;
+out vec4 fragColor;
+
+uniform sampler2D uSourceTex;
+uniform vec2 uTexelSize;
+
+void main() {
+    vec2 dx = vec2(uTexelSize.x, 0.0);
+    vec2 dy = vec2(0.0, uTexelSize.y);
+
+    vec4 sum = texture(uSourceTex, vTexCoord) * 0.25;
+    sum += (texture(uSourceTex, vTexCoord - dx) +
+            texture(uSourceTex, vTexCoord + dx) +
+            texture(uSourceTex, vTexCoord - dy) +
+            texture(uSourceTex, vTexCoord + dy)) * 0.125;
+    sum += (texture(uSourceTex, vTexCoord - dx - dy) +
+            texture(uSourceTex, vTexCoord + dx - dy) +
+            texture(uSourceTex, vTexCoord - dx + dy) +
+            texture(uSourceTex, vTexCoord + dx + dy)) * 0.0625;
+    fragColor = sum;
+}
+"""
+
+    const val HDR_PYRAMID_COLLAPSE_FRAG = """#version 300 es
+precision highp float;
+
+in vec2 vTexCoord;
+out vec4 fragColor;
+
+uniform int uIsCoarsest;
+uniform sampler2D uPrevReconTex;
+uniform sampler2D uWeightTex;
+uniform sampler2D uCurU;
+uniform sampler2D uNextU;
+uniform sampler2D uCurA;
+uniform sampler2D uNextA;
+uniform sampler2D uCurO;
+uniform sampler2D uNextO;
+
+void main() {
+    vec3 w = texture(uWeightTex, vTexCoord).rgb;
+    float wSum = max(w.r + w.g + w.b, 0.0001);
+    w /= wSum;
+
+    vec3 curU = texture(uCurU, vTexCoord).rgb;
+    vec3 curA = texture(uCurA, vTexCoord).rgb;
+    vec3 curO = texture(uCurO, vTexCoord).rgb;
+
+    if (uIsCoarsest == 1) {
+        vec3 base = curU * w.r + curA * w.g + curO * w.b;
+        fragColor = vec4(clamp(base, 0.0, 1.0), 1.0);
+        return;
+    }
+
+    vec3 lapU = curU - texture(uNextU, vTexCoord).rgb;
+    vec3 lapA = curA - texture(uNextA, vTexCoord).rgb;
+    vec3 lapO = curO - texture(uNextO, vTexCoord).rgb;
+    vec3 prevRecon = texture(uPrevReconTex, vTexCoord).rgb;
+
+    vec3 recon = prevRecon + lapU * w.r + lapA * w.g + lapO * w.b;
+    fragColor = vec4(clamp(recon, 0.0, 1.0), 1.0);
+}
+"""
+
     fun hdrFusionFragment(outputLinearFloat: Boolean = true): String {
         val outputExpr = if (outputLinearFloat) {
             "fragColor = vec4(max(hdrLin, 0.0), 1.0);"

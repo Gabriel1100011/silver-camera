@@ -236,24 +236,42 @@ object FilmPhotoExporter {
     ): Bitmap {
         val w = anchorBmp.width
         val h = anchorBmp.height
+        val levels = 5
         return runWithOffscreenEgl(w, h, fallback = anchorBmp) {
             var anchorTex = 0
             var underTex = 0
             var overTex = 0
-            var fusionProgram = 0
-            var hdrFbo: FboTarget? = null
+            var alignProgram = 0
+            var weightProgram = 0
+            var downsampleProgram = 0
+            var collapseProgram = 0
+            val allocatedFbos = mutableListOf<FboTarget>()
+
             try {
                 anchorTex = uploadBitmapTexture(anchorBmp)
                 underTex = uploadBitmapTexture(underBmp)
                 overTex = uploadBitmapTexture(overBmp)
 
-                val (createdFbo, isFloatFbo) = GlProgramHelper.createHdrFboTarget(w, h)
-                hdrFbo = createdFbo
-                fusionProgram = GlProgramHelper.linkProgram(
+                alignProgram = GlProgramHelper.linkProgram(
                     FilmShaderSources.FULLSCREEN_VERT,
-                    FilmShaderSources.hdrFusionFragment(outputLinearFloat = isFloatFbo),
+                    FilmShaderSources.HDR_ALIGN_COPY_FRAG,
                 )
-                if (fusionProgram == 0) {
+                weightProgram = GlProgramHelper.linkProgram(
+                    FilmShaderSources.FULLSCREEN_VERT,
+                    FilmShaderSources.hdrWeightMapFragment(),
+                )
+                downsampleProgram = GlProgramHelper.linkProgram(
+                    FilmShaderSources.FULLSCREEN_VERT,
+                    FilmShaderSources.PYRAMID_DOWNSAMPLE_FRAG,
+                )
+                collapseProgram = GlProgramHelper.linkProgram(
+                    FilmShaderSources.FULLSCREEN_VERT,
+                    FilmShaderSources.HDR_PYRAMID_COLLAPSE_FRAG,
+                )
+
+                if (alignProgram == 0 || weightProgram == 0 ||
+                    downsampleProgram == 0 || collapseProgram == 0
+                ) {
                     return@runWithOffscreenEgl runHalationAndCompositePasses(
                         inputTex = anchorTex,
                         w = w,
@@ -265,42 +283,103 @@ object FilmPhotoExporter {
                 }
 
                 val quadBuffer = GlProgramHelper.createQuadVertexBuffer()
-                GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, createdFbo.fboId)
-                GLES30.glViewport(0, 0, w, h)
-                GLES30.glUseProgram(fusionProgram)
+                val lw = IntArray(levels) { l -> (w shr l).coerceAtLeast(2) }
+                val lh = IntArray(levels) { l -> (h shr l).coerceAtLeast(2) }
 
-                GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
-                GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, anchorTex)
-                GLES30.glUniform1i(GLES30.glGetUniformLocation(fusionProgram, "uAnchorTex"), 0)
+                // Step 1: Align under and over frames to level 0 FBOs
+                val u0Fbo = GlProgramHelper.createFboTarget(lw[0], lh[0]).also { allocatedFbos.add(it) }
+                val o0Fbo = GlProgramHelper.createFboTarget(lw[0], lh[0]).also { allocatedFbos.add(it) }
+                runAlignCopyPass(alignProgram, underTex, u0Fbo, underShift, quadBuffer)
+                runAlignCopyPass(alignProgram, overTex, o0Fbo, overShift, quadBuffer)
 
-                GLES30.glActiveTexture(GLES30.GL_TEXTURE1)
-                GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, underTex)
-                GLES30.glUniform1i(GLES30.glGetUniformLocation(fusionProgram, "uUnderTex"), 1)
-
-                GLES30.glActiveTexture(GLES30.GL_TEXTURE2)
-                GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, overTex)
-                GLES30.glUniform1i(GLES30.glGetUniformLocation(fusionProgram, "uOverTex"), 2)
-
+                // Step 2: Compute full-res Mertens weight map W[0]
+                val w0Fbo = GlProgramHelper.createFboTarget(lw[0], lh[0]).also { allocatedFbos.add(it) }
+                GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, w0Fbo.fboId)
+                GLES30.glViewport(0, 0, lw[0], lh[0])
+                GLES30.glUseProgram(weightProgram)
+                bindTex2D(weightProgram, "uUnderTex", 0, u0Fbo.texId)
+                bindTex2D(weightProgram, "uAnchorTex", 1, anchorTex)
+                bindTex2D(weightProgram, "uOverTex", 2, o0Fbo.texId)
                 GLES30.glUniform2f(
-                    GLES30.glGetUniformLocation(fusionProgram, "uUnderShiftUv"),
+                    GLES30.glGetUniformLocation(weightProgram, "uTexelSize"),
+                    1f / lw[0].toFloat(),
+                    1f / lh[0].toFloat(),
+                )
+                GLES30.glUniform2f(
+                    GLES30.glGetUniformLocation(weightProgram, "uUnderShiftUv"),
                     underShift.dxNorm,
                     underShift.dyNorm,
                 )
                 GLES30.glUniform2f(
-                    GLES30.glGetUniformLocation(fusionProgram, "uOverShiftUv"),
+                    GLES30.glGetUniformLocation(weightProgram, "uOverShiftUv"),
                     overShift.dxNorm,
                     overShift.dyNorm,
                 )
-                GLES30.glUniform1f(GLES30.glGetUniformLocation(fusionProgram, "uUnderRatio"), underRatio)
-                GLES30.glUniform1f(GLES30.glGetUniformLocation(fusionProgram, "uOverRatio"), overRatio)
-
+                GLES30.glUniform1f(GLES30.glGetUniformLocation(weightProgram, "uUnderRatio"), underRatio)
+                GLES30.glUniform1f(GLES30.glGetUniformLocation(weightProgram, "uOverRatio"), overRatio)
                 GlProgramHelper.drawFullscreenQuad(quadBuffer)
 
+                // Step 3: Build 5-level Gaussian pyramids G_U, G_A, G_O, W
+                val gUTex = IntArray(levels).apply { this[0] = u0Fbo.texId }
+                val gATex = IntArray(levels).apply { this[0] = anchorTex }
+                val gOTex = IntArray(levels).apply { this[0] = o0Fbo.texId }
+                val wTex = IntArray(levels).apply { this[0] = w0Fbo.texId }
+
+                for (l in 1 until levels) {
+                    val fU = GlProgramHelper.createFboTarget(lw[l], lh[l]).also { allocatedFbos.add(it) }
+                    val fA = GlProgramHelper.createFboTarget(lw[l], lh[l]).also { allocatedFbos.add(it) }
+                    val fO = GlProgramHelper.createFboTarget(lw[l], lh[l]).also { allocatedFbos.add(it) }
+                    val fW = GlProgramHelper.createFboTarget(lw[l], lh[l]).also { allocatedFbos.add(it) }
+                    runDownsamplePass(downsampleProgram, gUTex[l - 1], lw[l - 1], lh[l - 1], fU, quadBuffer)
+                    runDownsamplePass(downsampleProgram, gATex[l - 1], lw[l - 1], lh[l - 1], fA, quadBuffer)
+                    runDownsamplePass(downsampleProgram, gOTex[l - 1], lw[l - 1], lh[l - 1], fO, quadBuffer)
+                    runDownsamplePass(downsampleProgram, wTex[l - 1], lw[l - 1], lh[l - 1], fW, quadBuffer)
+                    gUTex[l] = fU.texId
+                    gATex[l] = fA.texId
+                    gOTex[l] = fO.texId
+                    wTex[l] = fW.texId
+                }
+
+                // Step 4: Bottom-up Laplacian pyramid collapse (level 4 -> 0)
+                val reconTex = IntArray(levels)
+                for (l in (levels - 1) downTo 0) {
+                    val (reconFbo, _) = GlProgramHelper.createHdrFboTarget(lw[l], lh[l])
+                    allocatedFbos.add(reconFbo)
+
+                    GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, reconFbo.fboId)
+                    GLES30.glViewport(0, 0, lw[l], lh[l])
+                    GLES30.glUseProgram(collapseProgram)
+
+                    val isCoarsest = (l == levels - 1)
+                    GLES30.glUniform1i(
+                        GLES30.glGetUniformLocation(collapseProgram, "uIsCoarsest"),
+                        if (isCoarsest) 1 else 0,
+                    )
+                    bindTex2D(collapseProgram, "uWeightTex", 0, wTex[l])
+                    bindTex2D(collapseProgram, "uCurU", 1, gUTex[l])
+                    bindTex2D(collapseProgram, "uCurA", 2, gATex[l])
+                    bindTex2D(collapseProgram, "uCurO", 3, gOTex[l])
+                    if (isCoarsest) {
+                        bindTex2D(collapseProgram, "uPrevReconTex", 4, gATex[l])
+                        bindTex2D(collapseProgram, "uNextU", 5, gUTex[l])
+                        bindTex2D(collapseProgram, "uNextA", 6, gATex[l])
+                        bindTex2D(collapseProgram, "uNextO", 7, gOTex[l])
+                    } else {
+                        bindTex2D(collapseProgram, "uPrevReconTex", 4, reconTex[l + 1])
+                        bindTex2D(collapseProgram, "uNextU", 5, gUTex[l + 1])
+                        bindTex2D(collapseProgram, "uNextA", 6, gATex[l + 1])
+                        bindTex2D(collapseProgram, "uNextO", 7, gOTex[l + 1])
+                    }
+                    GlProgramHelper.drawFullscreenQuad(quadBuffer)
+                    reconTex[l] = reconFbo.texId
+                }
+
+                // Step 5: Feed Exposure-Fused image directly into standard film grading + halation + grain
                 runHalationAndCompositePasses(
-                    inputTex = createdFbo.texId,
+                    inputTex = reconTex[0],
                     w = w,
                     h = h,
-                    isLinearInput = isFloatFbo,
+                    isLinearInput = false,
                     config = config,
                     fallback = anchorBmp,
                 )
@@ -308,10 +387,54 @@ object FilmPhotoExporter {
                 if (anchorTex != 0) GLES30.glDeleteTextures(1, intArrayOf(anchorTex), 0)
                 if (underTex != 0) GLES30.glDeleteTextures(1, intArrayOf(underTex), 0)
                 if (overTex != 0) GLES30.glDeleteTextures(1, intArrayOf(overTex), 0)
-                if (fusionProgram != 0) GLES30.glDeleteProgram(fusionProgram)
-                GlProgramHelper.deleteFboTarget(hdrFbo)
+                if (alignProgram != 0) GLES30.glDeleteProgram(alignProgram)
+                if (weightProgram != 0) GLES30.glDeleteProgram(weightProgram)
+                if (downsampleProgram != 0) GLES30.glDeleteProgram(downsampleProgram)
+                if (collapseProgram != 0) GLES30.glDeleteProgram(collapseProgram)
+                allocatedFbos.forEach { GlProgramHelper.deleteFboTarget(it) }
             }
         }
+    }
+
+    private fun runAlignCopyPass(
+        program: Int,
+        srcTex: Int,
+        dstFbo: FboTarget,
+        shift: AlignmentShift,
+        quadBuffer: java.nio.FloatBuffer,
+    ) {
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, dstFbo.fboId)
+        GLES30.glViewport(0, 0, dstFbo.width, dstFbo.height)
+        GLES30.glUseProgram(program)
+        bindTex2D(program, "uSourceTex", 0, srcTex)
+        GLES30.glUniform2f(GLES30.glGetUniformLocation(program, "uShiftUv"), shift.dxNorm, shift.dyNorm)
+        GlProgramHelper.drawFullscreenQuad(quadBuffer)
+    }
+
+    private fun runDownsamplePass(
+        program: Int,
+        srcTex: Int,
+        srcW: Int,
+        srcH: Int,
+        dstFbo: FboTarget,
+        quadBuffer: java.nio.FloatBuffer,
+    ) {
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, dstFbo.fboId)
+        GLES30.glViewport(0, 0, dstFbo.width, dstFbo.height)
+        GLES30.glUseProgram(program)
+        bindTex2D(program, "uSourceTex", 0, srcTex)
+        GLES30.glUniform2f(
+            GLES30.glGetUniformLocation(program, "uTexelSize"),
+            1f / srcW.toFloat(),
+            1f / srcH.toFloat(),
+        )
+        GlProgramHelper.drawFullscreenQuad(quadBuffer)
+    }
+
+    private fun bindTex2D(program: Int, uniformName: String, unit: Int, texId: Int) {
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE0 + unit)
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, texId)
+        GLES30.glUniform1i(GLES30.glGetUniformLocation(program, uniformName), unit)
     }
 
     private inline fun runWithOffscreenEgl(
