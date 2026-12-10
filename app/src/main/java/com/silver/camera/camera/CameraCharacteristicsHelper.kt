@@ -22,6 +22,8 @@ data class SelectedCameraInfo(
     val previewSize: Size,
     val captureSize: Size,
     val meteringSize: Size,
+    val rawSize: Size? = null,
+    val cameraCharacteristics: CameraCharacteristics,
     val capabilities: CameraCapabilities,
 )
 
@@ -92,6 +94,10 @@ object CameraCharacteristicsHelper {
         val previewSizes = map?.getOutputSizes(SurfaceTexture::class.java)?.toList().orEmpty()
         val jpegSizes = map?.getOutputSizes(ImageFormat.JPEG)?.toList().orEmpty()
         val yuvSizes = map?.getOutputSizes(ImageFormat.YUV_420_888)?.toList().orEmpty()
+        val rawSizes = map?.getOutputSizes(ImageFormat.RAW_SENSOR)?.toList().orEmpty()
+        val supportsRaw = reqCaps.contains(CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_RAW) &&
+            rawSizes.isNotEmpty()
+        val rawSize = if (supportsRaw) rawSizes.maxByOrNull { it.width * it.height } else null
 
         val previewSize = pick4By3Size(
             sizes = previewSizes,
@@ -122,6 +128,7 @@ object CameraCharacteristicsHelper {
             isoMin = isoMin,
             isoMax = isoMax,
             supportsManualSensor = supportsManual,
+            supportsRaw = supportsRaw,
             hasFlash = hasFlash,
             hasFrontCamera = hasFront,
             supportedShutterStops = ShutterSpeedTable.supportedStops(expMin, expMax),
@@ -138,6 +145,8 @@ object CameraCharacteristicsHelper {
             previewSize = previewSize,
             captureSize = captureSize,
             meteringSize = meteringSize,
+            rawSize = rawSize,
+            cameraCharacteristics = chars,
             capabilities = capabilities,
         )
     }

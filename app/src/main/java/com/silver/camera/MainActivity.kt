@@ -86,6 +86,8 @@ class MainActivity : ComponentActivity() {
                         onImportDngClick = { dngPickerLauncher.launch(arrayOf("*/*")) },
                         onRestoreBuiltIns = viewModel::restoreHiddenBuiltInStocks,
                         onToggleHalation = viewModel::toggleHalation,
+                        onToggleHdr = viewModel::toggleHdrMode,
+                        onCycleCaptureFormat = viewModel::cycleCaptureFormat,
                         onDismissFilterDialog = viewModel::dismissFilterDialog,
                         onSaveNewCustomFilter = viewModel::saveNewCustomFilter,
                         onUpdateCustomFilter = viewModel::updateCustomFilter,
@@ -151,8 +153,9 @@ class MainActivity : ComponentActivity() {
 
     private fun openLastPhotoInGallery(uri: android.net.Uri?) {
         if (uri == null) return
+        val mime = contentResolver.getType(uri) ?: "image/*"
         val intent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(uri, "image/jpeg")
+            setDataAndType(uri, mime)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         runCatching { startActivity(intent) }

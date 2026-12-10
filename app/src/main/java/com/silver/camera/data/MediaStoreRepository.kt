@@ -4,6 +4,7 @@ import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
@@ -33,6 +34,7 @@ data class PhotoExifMetadata(
     val filmDisplayName: String = filmStock.displayName,
     val supportsBwFilters: Boolean = filmStock.supportsBwFilters,
     val halationEnabled: Boolean = false,
+    val isHdr: Boolean = false,
 )
 
 /**
@@ -45,12 +47,17 @@ class MediaStoreRepository(private val context: Context) {
         private const val RELATIVE_DIR = "DCIM/SilverCamera"
     }
 
+    fun newCaptureTimestamp(): String {
+        return SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(Date())
+    }
+
     suspend fun savePhotoWithExif(
         jpegBytes: ByteArray,
         metadata: PhotoExifMetadata,
+        baseTimestamp: String? = null,
     ): Uri = withContext(Dispatchers.IO) {
         val now = Date()
-        val fileTimestamp = SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(now)
+        val fileTimestamp = baseTimestamp ?: SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(now)
         val exifTimestamp = SimpleDateFormat("yyyy:MM:dd HH:mm:ss", Locale.US).format(now)
         val fileName = "SILVER_$fileTimestamp.jpg"
 
@@ -86,11 +93,36 @@ class MediaStoreRepository(private val context: Context) {
         }
     }
 
+    suspend fun saveDng(
+        dngBytes: ByteArray,
+        baseTimestamp: String? = null,
+    ): Uri = withContext(Dispatchers.IO) {
+        val fileTimestamp = baseTimestamp ?: newCaptureTimestamp()
+        val fileName = "SILVER_$fileTimestamp.dng"
+        val resolver = context.contentResolver
+        val values = ContentValues().apply {
+            put(MediaStore.Images.Media.DISPLAY_NAME, fileName)
+            put(MediaStore.Images.Media.MIME_TYPE, "image/x-adobe-dng")
+            put(MediaStore.Images.Media.RELATIVE_PATH, RELATIVE_DIR)
+            put(MediaStore.Images.Media.IS_PENDING, 1)
+        }
+        val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+            ?: error("Failed to insert MediaStore DNG entry")
+        resolver.openOutputStream(uri)?.use { out ->
+            out.write(dngBytes)
+        } ?: error("Failed to open MediaStore DNG output stream")
+        val publishValues = ContentValues().apply {
+            put(MediaStore.Images.Media.IS_PENDING, 0)
+        }
+        resolver.update(uri, publishValues, null, null)
+        uri
+    }
+
     suspend fun loadLatestPhotoUri(): Uri? = withContext(Dispatchers.IO) {
         val projection = arrayOf(MediaStore.Images.Media._ID)
         val selection = "${MediaStore.Images.Media.RELATIVE_PATH} LIKE ?"
         val selectionArgs = arrayOf("$RELATIVE_DIR%")
-        val sortOrder = "${MediaStore.Images.Media.DATE_ADDED} DESC"
+        val sortOrder = "${MediaStore.Images.Media.DATE_ADDED} DESC, ${MediaStore.Images.Media._ID} DESC"
 
         runCatching {
             context.contentResolver.query(
@@ -113,6 +145,11 @@ class MediaStoreRepository(private val context: Context) {
     suspend fun loadThumbnail(uri: Uri, sizePx: Int): Bitmap? = withContext(Dispatchers.IO) {
         runCatching {
             context.contentResolver.loadThumbnail(uri, Size(sizePx, sizePx), null)
+        }.getOrNull() ?: runCatching {
+            context.contentResolver.openInputStream(uri)?.use { stream ->
+                val opts = BitmapFactory.Options().apply { inSampleSize = 8 }
+                BitmapFactory.decodeStream(stream, null, opts)
+            }
         }.getOrNull()
     }
 
@@ -154,14 +191,15 @@ class MediaStoreRepository(private val context: Context) {
             ""
         }
         val halationDesc = if (metadata.halationEnabled) " · Halation" else ""
-        val description = "${metadata.filmDisplayName}$filterDesc$halationDesc · ${metadata.aspectFrame.label}"
+        val hdrDesc = if (metadata.isHdr) " · HDR" else ""
+        val description = "${metadata.filmDisplayName}$filterDesc$halationDesc$hdrDesc · ${metadata.aspectFrame.label}"
         exif.setAttribute(ExifInterface.TAG_IMAGE_DESCRIPTION, description)
         exif.setAttribute(
             ExifInterface.TAG_USER_COMMENT,
             "Film=${metadata.filmDisplayName}; WB=${metadata.whiteBalanceSummary}; " +
                 "Filter=${metadata.bwFilter.displayName}; Halation=${metadata.halationEnabled}; " +
-                "Frame=${metadata.aspectFrame.label}; Mode=${metadata.exposureMode.name}; " +
-                "Eq35mm=${metadata.focalLength35mm.roundToInt()}mm",
+                "HDR=${if (metadata.isHdr) "ON" else "OFF"}; Frame=${metadata.aspectFrame.label}; " +
+                "Mode=${metadata.exposureMode.name}; Eq35mm=${metadata.focalLength35mm.roundToInt()}mm",
         )
         exif.saveAttributes()
     }

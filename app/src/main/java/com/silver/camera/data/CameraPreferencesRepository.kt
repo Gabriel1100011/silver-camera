@@ -11,12 +11,14 @@ import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.silver.camera.model.AspectFrame
 import com.silver.camera.model.BwLightFilter
+import com.silver.camera.model.CaptureFormat
 import com.silver.camera.model.ExposureMode
 import com.silver.camera.model.FilmPresetOption
 import com.silver.camera.model.FilmStock
 import com.silver.camera.model.FlashMode
 import com.silver.camera.model.GrainMath
 import com.silver.camera.model.GridOverlayMode
+import com.silver.camera.model.HdrMode
 import com.silver.camera.model.WhiteBalanceMath
 import com.silver.camera.model.WhiteBalanceMode
 import kotlinx.coroutines.flow.Flow
@@ -30,6 +32,8 @@ data class PersistedCameraSettings(
     val hiddenBuiltInStocks: Set<FilmStock> = emptySet(),
     val halationEnabled: Boolean = false,
     val hasStoredHalation: Boolean = false,
+    val hdrMode: HdrMode = HdrMode.OFF,
+    val captureFormat: CaptureFormat = CaptureFormat.JPEG,
     val bwFilter: BwLightFilter = BwLightFilter.NONE,
     val aspectFrame: AspectFrame = AspectFrame.RATIO_3_2,
     val exposureMode: ExposureMode = ExposureMode.AUTO,
@@ -61,6 +65,8 @@ class CameraPreferencesRepository(private val context: Context) {
         val ACTIVE_FILTER_ID = stringPreferencesKey("active_filter_id")
         val HIDDEN_BUILTINS = stringSetPreferencesKey("hidden_builtin_stocks")
         val HALATION_ENABLED = booleanPreferencesKey("halation_enabled")
+        val HDR_MODE = stringPreferencesKey("hdr_mode")
+        val CAPTURE_FORMAT = stringPreferencesKey("capture_format")
     }
 
     val settingsFlow: Flow<PersistedCameraSettings> = context.cameraPrefsDataStore.data.map { prefs ->
@@ -73,6 +79,11 @@ class CameraPreferencesRepository(private val context: Context) {
             ?: emptySet()
         val hasStoredHalation = prefs.contains(Keys.HALATION_ENABLED)
         val halationEnabled = prefs[Keys.HALATION_ENABLED] ?: (stock.halationStrength > 0.01f)
+        val hdrMode = prefs[Keys.HDR_MODE]?.let { runCatching { HdrMode.valueOf(it) }.getOrNull() }
+            ?: HdrMode.OFF
+        val captureFormat = prefs[Keys.CAPTURE_FORMAT]
+            ?.let { runCatching { CaptureFormat.valueOf(it) }.getOrNull() }
+            ?: CaptureFormat.JPEG
         val customGrain = prefs[Keys.GRAIN_CUSTOM] ?: false
         PersistedCameraSettings(
             filmStock = stock,
@@ -80,6 +91,8 @@ class CameraPreferencesRepository(private val context: Context) {
             hiddenBuiltInStocks = hiddenBuiltIns,
             halationEnabled = halationEnabled,
             hasStoredHalation = hasStoredHalation,
+            hdrMode = hdrMode,
+            captureFormat = captureFormat,
             bwFilter = prefs[Keys.BW_FILTER]?.let { runCatching { BwLightFilter.valueOf(it) }.getOrNull() }
                 ?: BwLightFilter.NONE,
             aspectFrame = prefs[Keys.ASPECT_FRAME]?.let { runCatching { AspectFrame.valueOf(it) }.getOrNull() }
@@ -165,5 +178,13 @@ class CameraPreferencesRepository(private val context: Context) {
 
     suspend fun updateHalation(enabled: Boolean) {
         context.cameraPrefsDataStore.edit { it[Keys.HALATION_ENABLED] = enabled }
+    }
+
+    suspend fun updateHdrMode(mode: HdrMode) {
+        context.cameraPrefsDataStore.edit { it[Keys.HDR_MODE] = mode.name }
+    }
+
+    suspend fun updateCaptureFormat(format: CaptureFormat) {
+        context.cameraPrefsDataStore.edit { it[Keys.CAPTURE_FORMAT] = format.name }
     }
 }

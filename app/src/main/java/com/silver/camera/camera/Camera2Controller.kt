@@ -10,10 +10,12 @@ import android.hardware.camera2.CameraDevice
 import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CaptureRequest
 import android.hardware.camera2.CaptureResult
+import android.hardware.camera2.DngCreator
 import android.hardware.camera2.TotalCaptureResult
 import android.hardware.camera2.params.MeteringRectangle
 import android.hardware.camera2.params.OutputConfiguration
 import android.hardware.camera2.params.SessionConfiguration
+import android.media.Image
 import android.media.ImageReader
 import android.os.Handler
 import android.os.HandlerThread
@@ -21,16 +23,22 @@ import android.util.Log
 import android.view.Surface
 import com.silver.camera.model.AwbTarget
 import com.silver.camera.model.CameraCapabilities
+import com.silver.camera.model.CaptureFormat
 import com.silver.camera.model.ExposureLimitState
 import com.silver.camera.model.ExposureMode
 import com.silver.camera.model.FilmStock
 import com.silver.camera.model.FlashMode
+import com.silver.camera.model.HdrBracketMath
+import com.silver.camera.model.HdrMode
 import com.silver.camera.model.LensFacing
+import com.silver.camera.model.OrientationRotationMath
 import com.silver.camera.model.WhiteBalanceMath
 import com.silver.camera.model.WhiteBalanceMode
+import java.io.ByteArrayOutputStream
 import java.util.concurrent.Executor
 import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -46,14 +54,26 @@ data class CameraSettingsSnapshot(
     val customWbKelvin: Int = WhiteBalanceMath.DAYLIGHT_ANCHOR_KELVIN,
     val fixedKelvinOverride: Int? = null,
     val awbTargetOverride: AwbTarget? = null,
+    val hdrMode: HdrMode = HdrMode.OFF,
+    val captureFormat: CaptureFormat = CaptureFormat.JPEG,
+)
+
+data class CapturedBracketFrame(
+    val jpegBytes: ByteArray,
+    val exposureTimeNs: Long,
+    val iso: Int,
+    val targetEvOffset: Float,
 )
 
 data class CapturedPhotoData(
-    val jpegBytes: ByteArray,
+    val jpegBytes: ByteArray? = null,
+    val hdrFrames: List<CapturedBracketFrame>? = null,
+    val dngBytes: ByteArray? = null,
     val exposureTimeNs: Long,
     val iso: Int,
     val isFrontFacing: Boolean,
     val deviceRotationDegrees: Int,
+    val isHdrCapture: Boolean = false,
 )
 
 /**
@@ -71,6 +91,7 @@ class Camera2Controller(
         private const val TAG = "Camera2Controller"
         private const val METERING_INTERVAL_MS = 120L
         private const val PRECAPTURE_TIMEOUT_MS = 900L
+        private const val BURST_TIMEOUT_MS = 3500L
     }
 
     private val cameraManager = context.getSystemService(CameraManager::class.java)
@@ -86,6 +107,8 @@ class Camera2Controller(
     private var previewSurfaceTexture: SurfaceTexture? = null
     private var meteringReader: ImageReader? = null
     private var stillReader: ImageReader? = null
+    private var rawReader: ImageReader? = null
+    private var sessionHasRawOutput: Boolean = false
     private var selectedInfo: SelectedCameraInfo? = null
 
     @Volatile
@@ -112,11 +135,203 @@ class Camera2Controller(
     @Volatile
     private var lastMeteringTimeMs: Long = 0L
 
+    private data class ReceivedJpeg(
+        val timestampNs: Long,
+        val bytes: ByteArray,
+    )
+
+    private inner class ActiveStillCapture(
+        val expectedJpegCount: Int,
+        val expectedRaw: Boolean,
+        val isHdrBurst: Boolean,
+        val deviceRotationDegrees: Int,
+        val targetEvOffsets: FloatArray,
+        val fallbackExposureNs: Long,
+        val fallbackIso: Int,
+        val info: SelectedCameraInfo,
+        val callback: (Result<CapturedPhotoData>) -> Unit,
+    ) {
+        val anchorTag: Int = if (isHdrBurst) 1 else 0
+        val receivedJpegs = mutableListOf<ReceivedJpeg>()
+        val resultsByTag = mutableMapOf<Int, TotalCaptureResult>()
+        var pendingRawImage: Image? = null
+        var dngBytes: ByteArray? = null
+        var completed = false
+
+        val timeoutRunnable = Runnable {
+            if (!completed) {
+                finishOnTimeout()
+            }
+        }
+
+        fun tryEncodeDng() {
+            if (completed || !expectedRaw || dngBytes != null) return
+            val rawImg = pendingRawImage ?: return
+            val anchorResult = resultsByTag[anchorTag] ?: return
+            pendingRawImage = null
+            try {
+                val out = ByteArrayOutputStream()
+                DngCreator(info.cameraCharacteristics, anchorResult).use { creator ->
+                    creator.setOrientation(
+                        OrientationRotationMath.computeDngExifOrientation(
+                            sensorOrientation = info.sensorOrientation,
+                            deviceRotationDegrees = deviceRotationDegrees,
+                            isFrontFacing = info.isFrontFacing,
+                        ),
+                    )
+                    creator.writeImage(out, rawImg)
+                }
+                dngBytes = out.toByteArray()
+            } catch (e: Throwable) {
+                Log.e(TAG, "DngCreator writeImage failed", e)
+                if (expectedJpegCount == 0) {
+                    fail(e)
+                    return
+                }
+            } finally {
+                rawImg.close()
+            }
+        }
+
+        fun tryComplete() {
+            if (completed) return
+            tryEncodeDng()
+
+            val jpegsReady = receivedJpegs.size >= expectedJpegCount
+            val resultsReady = if (isHdrBurst) {
+                resultsByTag.size >= expectedJpegCount
+            } else {
+                !expectedRaw || resultsByTag.containsKey(anchorTag)
+            }
+            val rawReady = !expectedRaw || dngBytes != null
+
+            if (!jpegsReady || !resultsReady || !rawReady) return
+
+            completed = true
+            cameraHandler?.removeCallbacks(timeoutRunnable)
+            activeCapture = null
+
+            if (isHdrBurst) {
+                val orderedFrames = buildOrderedHdrFrames()
+                val anchorFrame = orderedFrames.getOrNull(1) ?: orderedFrames.first()
+                callback(
+                    Result.success(
+                        CapturedPhotoData(
+                            jpegBytes = anchorFrame.jpegBytes,
+                            hdrFrames = orderedFrames,
+                            dngBytes = dngBytes,
+                            exposureTimeNs = anchorFrame.exposureTimeNs,
+                            iso = anchorFrame.iso,
+                            isFrontFacing = info.isFrontFacing,
+                            deviceRotationDegrees = deviceRotationDegrees,
+                            isHdrCapture = true,
+                        ),
+                    ),
+                )
+            } else {
+                val anchorResult = resultsByTag[anchorTag]
+                val expNs = anchorResult?.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: fallbackExposureNs
+                val iso = anchorResult?.get(CaptureResult.SENSOR_SENSITIVITY) ?: fallbackIso
+                callback(
+                    Result.success(
+                        CapturedPhotoData(
+                            jpegBytes = receivedJpegs.firstOrNull()?.bytes,
+                            hdrFrames = null,
+                            dngBytes = dngBytes,
+                            exposureTimeNs = expNs,
+                            iso = iso,
+                            isFrontFacing = info.isFrontFacing,
+                            deviceRotationDegrees = deviceRotationDegrees,
+                            isHdrCapture = false,
+                        ),
+                    ),
+                )
+            }
+        }
+
+        private fun buildOrderedHdrFrames(): List<CapturedBracketFrame> {
+            val remainingJpegs = receivedJpegs.toMutableList()
+            return (0 until expectedJpegCount).map { tagIdx ->
+                val result = resultsByTag[tagIdx]
+                val ts = result?.get(CaptureResult.SENSOR_TIMESTAMP)
+                val matchIdx = if (ts != null) {
+                    remainingJpegs.indexOfFirst { it.timestampNs == ts }
+                } else {
+                    -1
+                }
+                val jpeg = if (matchIdx >= 0) {
+                    remainingJpegs.removeAt(matchIdx)
+                } else {
+                    remainingJpegs.removeAt(0)
+                }
+                CapturedBracketFrame(
+                    jpegBytes = jpeg.bytes,
+                    exposureTimeNs = result?.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: fallbackExposureNs,
+                    iso = result?.get(CaptureResult.SENSOR_SENSITIVITY) ?: fallbackIso,
+                    targetEvOffset = targetEvOffsets.getOrElse(tagIdx) { 0f },
+                )
+            }
+        }
+
+        fun finishOnTimeout() {
+            if (completed) return
+            completed = true
+            pendingRawImage?.close()
+            pendingRawImage = null
+            activeCapture = null
+
+            if (isHdrBurst && receivedJpegs.isNotEmpty()) {
+                val anchorTs = resultsByTag[1]?.get(CaptureResult.SENSOR_TIMESTAMP)
+                val fallbackJpeg = receivedJpegs.firstOrNull { it.timestampNs == anchorTs }
+                    ?: receivedJpegs.first()
+                callback(
+                    Result.success(
+                        CapturedPhotoData(
+                            jpegBytes = fallbackJpeg.bytes,
+                            hdrFrames = null,
+                            dngBytes = dngBytes,
+                            exposureTimeNs = fallbackExposureNs,
+                            iso = fallbackIso,
+                            isFrontFacing = info.isFrontFacing,
+                            deviceRotationDegrees = deviceRotationDegrees,
+                            isHdrCapture = false,
+                        ),
+                    ),
+                )
+            } else {
+                callback(Result.failure(TimeoutException("Capture timed out")))
+            }
+        }
+
+        fun fail(err: Throwable) {
+            if (completed) return
+            completed = true
+            cameraHandler?.removeCallbacks(timeoutRunnable)
+            pendingRawImage?.close()
+            pendingRawImage = null
+            activeCapture = null
+            callback(Result.failure(err))
+        }
+
+        fun cancel() {
+            if (completed) return
+            completed = true
+            cameraHandler?.removeCallbacks(timeoutRunnable)
+            pendingRawImage?.close()
+            pendingRawImage = null
+            activeCapture = null
+            callback(Result.failure(IllegalStateException("Capture canceled")))
+        }
+    }
+
     @Volatile
-    private var pendingStillCallback: ((Result<CapturedPhotoData>) -> Unit)? = null
+    private var activeCapture: ActiveStillCapture? = null
 
     @Volatile
     private var pendingCaptureRotation: Int = 0
+
+    @Volatile
+    private var pendingCaptureCallback: ((Result<CapturedPhotoData>) -> Unit)? = null
 
     @Volatile
     private var awaitingPrecapture = false
@@ -175,7 +390,46 @@ class Camera2Controller(
         }
 
         cameraHandler?.post {
-            applyRepeatingRequest()
+            val info = selectedInfo
+            val device = cameraDevice
+            if (info != null && device != null && needsRawSurface(info, newSettings) != sessionHasRawOutput) {
+                reconfigureSessionForRaw(device, info, newSettings)
+            } else {
+                applyRepeatingRequest()
+            }
+        }
+    }
+
+    private fun needsRawSurface(info: SelectedCameraInfo, cfg: CameraSettingsSnapshot): Boolean {
+        return info.capabilities.supportsRaw && info.rawSize != null && cfg.captureFormat != CaptureFormat.JPEG
+    }
+
+    private fun reconfigureSessionForRaw(
+        device: CameraDevice,
+        info: SelectedCameraInfo,
+        cfg: CameraSettingsSnapshot,
+    ) {
+        try {
+            captureSession?.close()
+            captureSession = null
+            rawReader?.close()
+            rawReader = null
+
+            if (needsRawSurface(info, cfg)) {
+                val rSize = info.rawSize ?: return
+                rawReader = ImageReader.newInstance(
+                    rSize.width,
+                    rSize.height,
+                    ImageFormat.RAW_SENSOR,
+                    3,
+                ).apply {
+                    setOnImageAvailableListener(rawListener, cameraHandler)
+                }
+            }
+            createSessionInternal(device)
+        } catch (e: Throwable) {
+            Log.e(TAG, "reconfigureSessionForRaw failed", e)
+            onError("RAW stream error: ${e.message}")
         }
     }
 
@@ -247,11 +501,11 @@ class Camera2Controller(
         deviceRotationDegrees: Int,
         onComplete: (Result<CapturedPhotoData>) -> Unit,
     ) {
-        if (pendingStillCallback != null) {
+        if (pendingCaptureCallback != null || activeCapture != null) {
             onComplete(Result.failure(IllegalStateException("Capture already in progress")))
             return
         }
-        pendingStillCallback = onComplete
+        pendingCaptureCallback = onComplete
         pendingCaptureRotation = deviceRotationDegrees
 
         cameraHandler?.post {
@@ -260,13 +514,24 @@ class Camera2Controller(
             val info = selectedInfo
             val surface = previewSurface
             if (device == null || session == null || info == null || surface == null) {
-                val cb = pendingStillCallback
-                pendingStillCallback = null
+                val cb = pendingCaptureCallback
+                pendingCaptureCallback = null
                 cb?.invoke(Result.failure(IllegalStateException("Camera is not ready")))
                 return@post
             }
 
-            val needsPrecapture = settings.exposureMode == ExposureMode.AUTO &&
+            val effectiveFormat = HdrBracketMath.resolveEffectiveCaptureFormat(
+                requested = settings.captureFormat,
+                supportsRaw = info.capabilities.supportsRaw,
+            )
+            val hdrActive = HdrBracketMath.isHdrCaptureActive(
+                hdrMode = settings.hdrMode,
+                flashMode = settings.flashMode,
+                supportsManualSensor = info.capabilities.supportsManualSensor,
+                effectiveFormat = effectiveFormat,
+            )
+            val needsPrecapture = !hdrActive &&
+                settings.exposureMode == ExposureMode.AUTO &&
                 info.capabilities.hasFlash &&
                 settings.flashMode != FlashMode.OFF
 
@@ -350,9 +615,25 @@ class Camera2Controller(
                 info.captureSize.width,
                 info.captureSize.height,
                 ImageFormat.JPEG,
-                2,
+                6,
             ).apply {
                 setOnImageAvailableListener(stillListener, cameraHandler)
+            }
+
+            rawReader?.close()
+            rawReader = null
+            if (needsRawSurface(info, settings)) {
+                val rSize = info.rawSize
+                if (rSize != null) {
+                    rawReader = ImageReader.newInstance(
+                        rSize.width,
+                        rSize.height,
+                        ImageFormat.RAW_SENSOR,
+                        3,
+                    ).apply {
+                        setOnImageAvailableListener(rawListener, cameraHandler)
+                    }
+                }
             }
 
             cameraManager.openCamera(
@@ -390,14 +671,19 @@ class Camera2Controller(
         val prevSurf = previewSurface ?: return
         val meterSurf = meteringReader?.surface ?: return
         val stillSurf = stillReader?.surface ?: return
+        val rawSurf = rawReader?.surface
         val executor = cameraExecutor ?: return
+        sessionHasRawOutput = rawSurf != null
 
         try {
-            val outputs = listOf(
-                OutputConfiguration(prevSurf),
-                OutputConfiguration(meterSurf),
-                OutputConfiguration(stillSurf),
-            )
+            val outputs = buildList {
+                add(OutputConfiguration(prevSurf))
+                add(OutputConfiguration(meterSurf))
+                add(OutputConfiguration(stillSurf))
+                if (rawSurf != null) {
+                    add(OutputConfiguration(rawSurf))
+                }
+            }
             val sessionConfig = SessionConfiguration(
                 SessionConfiguration.SESSION_REGULAR,
                 outputs,
@@ -424,6 +710,10 @@ class Camera2Controller(
     private fun closeCameraInternal() {
         try {
             openCloseLock.acquire()
+            activeCapture?.cancel()
+            activeCapture = null
+            pendingCaptureCallback = null
+            sessionHasRawOutput = false
             captureSession?.close()
             captureSession = null
             cameraDevice?.close()
@@ -434,6 +724,8 @@ class Camera2Controller(
             meteringReader = null
             stillReader?.close()
             stillReader = null
+            rawReader?.close()
+            rawReader = null
         } catch (e: Throwable) {
             Log.w(TAG, "Error closing camera", e)
         } finally {
@@ -532,33 +824,141 @@ class Camera2Controller(
         val device = cameraDevice ?: return
         val session = captureSession ?: return
         val info = selectedInfo ?: return
-        val stillSurf = stillReader?.surface ?: return
+        val stillSurf = stillReader?.surface
+        val rawSurf = rawReader?.surface
+        val cb = pendingCaptureCallback ?: return
+        pendingCaptureCallback = null
+
+        val effectiveFormat = HdrBracketMath.resolveEffectiveCaptureFormat(
+            requested = settings.captureFormat,
+            supportsRaw = info.capabilities.supportsRaw,
+        )
+        val expectRaw = effectiveFormat != CaptureFormat.JPEG && rawSurf != null
+        val hdrActive = HdrBracketMath.isHdrCaptureActive(
+            hdrMode = settings.hdrMode,
+            flashMode = settings.flashMode,
+            supportsManualSensor = info.capabilities.supportsManualSensor,
+            effectiveFormat = effectiveFormat,
+        )
+        val expectJpegCount = when {
+            effectiveFormat == CaptureFormat.DNG -> 0
+            hdrActive -> 3
+            else -> 1
+        }
+        if (expectJpegCount > 0 && stillSurf == null) {
+            cb(Result.failure(IllegalStateException("JPEG surface unavailable")))
+            return
+        }
+        if (expectJpegCount == 0 && !expectRaw) {
+            cb(Result.failure(IllegalStateException("RAW surface unavailable")))
+            return
+        }
+
+        val baseExpNs = if (settings.exposureMode == ExposureMode.SHUTTER_PRIORITY) {
+            settings.shutterSpeedNs
+        } else {
+            lastAutoExposureNs
+        }
+        val baseIso = if (settings.exposureMode == ExposureMode.SHUTTER_PRIORITY) {
+            meteredIso
+        } else {
+            lastAutoIso
+        }
+
+        val captureState = ActiveStillCapture(
+            expectedJpegCount = expectJpegCount,
+            expectedRaw = expectRaw,
+            isHdrBurst = hdrActive,
+            deviceRotationDegrees = pendingCaptureRotation,
+            targetEvOffsets = if (hdrActive) HdrBracketMath.BRACKET_EV_OFFSETS else floatArrayOf(0f),
+            fallbackExposureNs = baseExpNs,
+            fallbackIso = baseIso,
+            info = info,
+            callback = cb,
+        )
+        activeCapture = captureState
+        cameraHandler?.postDelayed(captureState.timeoutRunnable, BURST_TIMEOUT_MS)
 
         try {
-            val captureBuilder = device.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE)
-            captureBuilder.addTarget(stillSurf)
-            configureCommonParams(captureBuilder, info, settings)
+            if (hdrActive) {
+                val brackets = HdrBracketMath.computeBrackets(
+                    baseExposureNs = baseExpNs,
+                    baseIso = baseIso,
+                    exposureMinNs = info.capabilities.exposureTimeMinNs,
+                    exposureMaxNs = info.capabilities.exposureTimeMaxNs,
+                    isoMin = info.capabilities.isoMin,
+                    isoMax = info.capabilities.isoMax,
+                )
+                val requests = brackets.mapIndexed { idx, bracket ->
+                    device.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE).apply {
+                        stillSurf?.let { addTarget(it) }
+                        if (expectRaw && idx == 1) {
+                            rawSurf?.let { addTarget(it) }
+                        }
+                        configureCommonParams(this, info, settings)
+                        set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF)
+                        set(CaptureRequest.SENSOR_EXPOSURE_TIME, bracket.exposureTimeNs)
+                        set(CaptureRequest.SENSOR_SENSITIVITY, bracket.iso)
+                        set(CaptureRequest.JPEG_QUALITY, 96.toByte())
+                        set(CaptureRequest.JPEG_ORIENTATION, info.sensorOrientation)
+                        setTag(idx)
+                    }.build()
+                }
+                session.captureBurst(requests, stillCaptureCallback, cameraHandler)
+            } else {
+                val captureBuilder = device.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE)
+                if (expectJpegCount > 0 && stillSurf != null) {
+                    captureBuilder.addTarget(stillSurf)
+                }
+                if (expectRaw) {
+                    rawSurf?.let { captureBuilder.addTarget(it) }
+                }
+                configureCommonParams(captureBuilder, info, settings)
 
-            if (settings.exposureMode == ExposureMode.SHUTTER_PRIORITY &&
-                info.capabilities.hasFlash &&
-                settings.flashMode == FlashMode.ON
-            ) {
-                captureBuilder.set(CaptureRequest.FLASH_MODE, CaptureRequest.FLASH_MODE_SINGLE)
+                if (settings.exposureMode == ExposureMode.SHUTTER_PRIORITY &&
+                    info.capabilities.hasFlash &&
+                    settings.flashMode == FlashMode.ON
+                ) {
+                    captureBuilder.set(CaptureRequest.FLASH_MODE, CaptureRequest.FLASH_MODE_SINGLE)
+                }
+
+                captureBuilder.set(CaptureRequest.JPEG_QUALITY, 96.toByte())
+                captureBuilder.set(CaptureRequest.JPEG_ORIENTATION, info.sensorOrientation)
+                captureBuilder.setTag(0)
+
+                session.capture(
+                    captureBuilder.build(),
+                    stillCaptureCallback,
+                    cameraHandler,
+                )
             }
-
-            captureBuilder.set(CaptureRequest.JPEG_QUALITY, 96.toByte())
-            captureBuilder.set(CaptureRequest.JPEG_ORIENTATION, info.sensorOrientation)
-
-            session.capture(
-                captureBuilder.build(),
-                object : CameraCaptureSession.CaptureCallback() {},
-                cameraHandler,
-            )
         } catch (e: Throwable) {
             Log.e(TAG, "fireStillCaptureRequest failed", e)
-            val cb = pendingStillCallback
-            pendingStillCallback = null
-            cb?.invoke(Result.failure(e))
+            captureState.fail(e)
+        }
+    }
+
+    private val stillCaptureCallback = object : CameraCaptureSession.CaptureCallback() {
+        override fun onCaptureCompleted(
+            session: CameraCaptureSession,
+            request: CaptureRequest,
+            result: TotalCaptureResult,
+        ) {
+            val active = activeCapture ?: return
+            val tagIdx = (request.tag as? Int) ?: 0
+            active.resultsByTag[tagIdx] = result
+            active.tryComplete()
+        }
+
+        override fun onCaptureFailed(
+            session: CameraCaptureSession,
+            request: CaptureRequest,
+            failure: android.hardware.camera2.CaptureFailure,
+        ) {
+            val active = activeCapture ?: return
+            if (!active.isHdrBurst) {
+                active.fail(IllegalStateException("Capture failed (${failure.reason})"))
+            }
         }
     }
 
@@ -637,42 +1037,33 @@ class Camera2Controller(
 
     private val stillListener = ImageReader.OnImageAvailableListener { reader ->
         val image = reader.acquireNextImage() ?: return@OnImageAvailableListener
-        val cb = pendingStillCallback
-        pendingStillCallback = null
+        val active = activeCapture
         try {
             val buffer = image.planes[0].buffer
             val bytes = ByteArray(buffer.remaining())
             buffer.get(bytes)
-
-            val info = selectedInfo
-            val cfg = settings
-            val capturedExposure = if (cfg.exposureMode == ExposureMode.SHUTTER_PRIORITY) {
-                cfg.shutterSpeedNs
-            } else {
-                lastAutoExposureNs
+            val timestamp = image.timestamp
+            if (active != null && !active.completed) {
+                active.receivedJpegs.add(ReceivedJpeg(timestampNs = timestamp, bytes = bytes))
+                active.tryComplete()
             }
-            val capturedIso = if (cfg.exposureMode == ExposureMode.SHUTTER_PRIORITY) {
-                meteredIso
-            } else {
-                lastAutoIso
-            }
-
-            cb?.invoke(
-                Result.success(
-                    CapturedPhotoData(
-                        jpegBytes = bytes,
-                        exposureTimeNs = capturedExposure,
-                        iso = capturedIso,
-                        isFrontFacing = info?.isFrontFacing ?: false,
-                        deviceRotationDegrees = pendingCaptureRotation,
-                    ),
-                ),
-            )
         } catch (e: Throwable) {
-            cb?.invoke(Result.failure(e))
+            active?.fail(e)
         } finally {
             image.close()
         }
+    }
+
+    private val rawListener = ImageReader.OnImageAvailableListener { reader ->
+        val image = reader.acquireNextImage() ?: return@OnImageAvailableListener
+        val active = activeCapture
+        if (active == null || active.completed || !active.expectedRaw) {
+            image.close()
+            return@OnImageAvailableListener
+        }
+        active.pendingRawImage?.close()
+        active.pendingRawImage = image
+        active.tryComplete()
     }
 
     private fun mapNormPointToSensorRect(

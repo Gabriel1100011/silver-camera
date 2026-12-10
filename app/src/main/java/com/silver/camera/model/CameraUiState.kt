@@ -58,6 +58,7 @@ data class CameraCapabilities(
     val isoMin: Int = 50,
     val isoMax: Int = 3200,
     val supportsManualSensor: Boolean = true,
+    val supportsRaw: Boolean = false,
     val hasFlash: Boolean = true,
     val hasFrontCamera: Boolean = true,
     val supportedShutterStops: List<ShutterSpeedStop> = ShutterSpeedTable.ALL_STOPS,
@@ -82,6 +83,8 @@ data class CameraUiState(
     val customFilters: List<CustomFilmFilter> = emptyList(),
     val hiddenBuiltInStocks: Set<FilmStock> = emptySet(),
     val halationEnabled: Boolean = false,
+    val hdrMode: HdrMode = HdrMode.OFF,
+    val captureFormat: CaptureFormat = CaptureFormat.JPEG,
     val filterDialogState: FilterDialogState? = null,
     val bwFilter: BwLightFilter = BwLightFilter.NONE,
     val aspectFrame: AspectFrame = AspectFrame.RATIO_3_2,
@@ -126,4 +129,15 @@ data class CameraUiState(
     val activeFilmPreset: FilmPresetOption
         get() = visibleFilmPresets.firstOrNull { it.id == activeFilterId }
             ?: visibleFilmPresets.first()
+
+    val effectiveCaptureFormat: CaptureFormat
+        get() = HdrBracketMath.resolveEffectiveCaptureFormat(captureFormat, capabilities.supportsRaw)
+
+    val isHdrEffective: Boolean
+        get() = HdrBracketMath.isHdrCaptureActive(
+            hdrMode = hdrMode,
+            flashMode = flashMode,
+            supportsManualSensor = capabilities.supportsManualSensor,
+            effectiveFormat = effectiveCaptureFormat,
+        )
 }

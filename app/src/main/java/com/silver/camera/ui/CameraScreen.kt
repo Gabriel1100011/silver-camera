@@ -36,6 +36,7 @@ import com.silver.camera.model.CustomWbTarget
 import com.silver.camera.model.ExposureMode
 import com.silver.camera.model.FilmPresetOption
 import com.silver.camera.model.FilmStock
+import com.silver.camera.model.HdrBracketMath
 import com.silver.camera.model.ShutterSpeedStop
 import com.silver.camera.model.WhiteBalanceMode
 import com.silver.camera.ui.components.BottomControlDock
@@ -62,6 +63,8 @@ fun CameraScreen(
     onImportDngClick: () -> Unit,
     onRestoreBuiltIns: () -> Unit,
     onToggleHalation: () -> Unit,
+    onToggleHdr: () -> Unit,
+    onCycleCaptureFormat: () -> Unit,
     onDismissFilterDialog: () -> Unit,
     onSaveNewCustomFilter: (String, String, Long, CustomWbTarget, Boolean) -> Unit,
     onUpdateCustomFilter: (String, String, String, Long, CustomWbTarget, Boolean) -> Unit,
@@ -157,6 +160,13 @@ fun CameraScreen(
             isAeAfLocked = uiState.isAeAfLocked,
             isCustomGrain = uiState.isCustomGrain,
             halationEnabled = uiState.halationEnabled,
+            hdrMode = uiState.hdrMode,
+            isHdrAvailable = HdrBracketMath.canEnableHdr(
+                flashMode = uiState.flashMode,
+                supportsManualSensor = uiState.capabilities.supportsManualSensor,
+            ),
+            captureFormat = uiState.effectiveCaptureFormat,
+            supportsRaw = uiState.capabilities.supportsRaw,
             accentColor = filmAccent,
             iconRotationDegrees = uiState.iconRotationDegrees,
             onCycleFlash = onCycleFlash,
@@ -165,6 +175,8 @@ fun CameraScreen(
             onSelectAspectFrame = onSelectAspectFrame,
             onToggleGrainDrawer = { onToggleDrawer(ActiveDrawer.GRAIN) },
             onToggleHalation = onToggleHalation,
+            onToggleHdr = onToggleHdr,
+            onCycleCaptureFormat = onCycleCaptureFormat,
             onCycleBwFilter = onCycleBwFilter,
             onUnlockAeAf = onUnlockAeAf,
             modifier = Modifier.align(Alignment.TopCenter),

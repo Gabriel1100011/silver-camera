@@ -5,7 +5,9 @@ import androidx.compose.ui.tooling.preview.Preview
 import com.silver.camera.model.ActiveDrawer
 import com.silver.camera.model.AspectFrame
 import com.silver.camera.model.BwLightFilter
+import com.silver.camera.model.CameraCapabilities
 import com.silver.camera.model.CameraUiState
+import com.silver.camera.model.CaptureFormat
 import com.silver.camera.model.CurvePoint
 import com.silver.camera.model.CustomFilmFilter
 import com.silver.camera.model.CustomWbTarget
@@ -13,6 +15,7 @@ import com.silver.camera.model.DngDevelopRecipe
 import com.silver.camera.model.ExposureMode
 import com.silver.camera.model.FilmStock
 import com.silver.camera.model.FilterDialogState
+import com.silver.camera.model.HdrMode
 import com.silver.camera.model.WhiteBalanceMode
 import com.silver.camera.ui.theme.SilverCameraTheme
 
@@ -119,6 +122,10 @@ fun PreviewTopMenuOpen() {
                 activeDrawer = ActiveDrawer.TOP_MENU,
                 isAeAfLocked = true,
                 isCustomGrain = true,
+                halationEnabled = true,
+                hdrMode = HdrMode.ON,
+                captureFormat = CaptureFormat.DNG_PLUS_JPEG,
+                capabilities = CameraCapabilities(supportsRaw = true),
                 focalLengthMm = 35f,
             ),
         )
@@ -211,6 +218,8 @@ private fun PreviewCameraHost(state: CameraUiState) {
         onImportDngClick = {},
         onRestoreBuiltIns = {},
         onToggleHalation = {},
+        onToggleHdr = {},
+        onCycleCaptureFormat = {},
         onDismissFilterDialog = {},
         onSaveNewCustomFilter = { _, _, _, _, _ -> },
         onUpdateCustomFilter = { _, _, _, _, _, _ -> },

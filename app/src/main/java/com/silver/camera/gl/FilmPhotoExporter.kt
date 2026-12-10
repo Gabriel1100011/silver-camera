@@ -8,8 +8,10 @@ import android.opengl.EGLConfig
 import android.opengl.GLES30
 import android.opengl.GLUtils
 import androidx.exifinterface.media.ExifInterface
+import com.silver.camera.camera.CapturedBracketFrame
 import com.silver.camera.model.AspectCropMath
 import com.silver.camera.model.FilmStock
+import com.silver.camera.model.HdrBracketMath
 import com.silver.camera.model.OrientationRotationMath
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -34,6 +36,65 @@ object FilmPhotoExporter {
         jpegBytes: ByteArray,
         config: CaptureProcessConfig,
     ): ByteArray = withContext(Dispatchers.Default) {
+        val workBitmap = decodeCropCapBitmap(jpegBytes, config)
+        val graded = renderWithFilmShader(workBitmap, config)
+        if (graded !== workBitmap) workBitmap.recycle()
+        finishExportBitmap(graded, config.deviceRotationDegrees)
+    }
+
+    suspend fun processHdrAndExport(
+        frames: List<CapturedBracketFrame>,
+        config: CaptureProcessConfig,
+    ): ByteArray = withContext(Dispatchers.Default) {
+        if (frames.size < 3) {
+            return@withContext processAndExport(frames.first().jpegBytes, config)
+        }
+        val underFrame = frames[0]
+        val anchorFrame = frames[1]
+        val overFrame = frames[2]
+
+        val anchorBmp = decodeCropCapBitmap(anchorFrame.jpegBytes, config)
+        val underBmp = decodeCropCapBitmap(underFrame.jpegBytes, config, targetW = anchorBmp.width, targetH = anchorBmp.height)
+        val overBmp = decodeCropCapBitmap(overFrame.jpegBytes, config, targetW = anchorBmp.width, targetH = anchorBmp.height)
+
+        val underShift = HdrFrameAligner.computeNormalizedShift(anchorBmp, underBmp)
+        val overShift = HdrFrameAligner.computeNormalizedShift(anchorBmp, overBmp)
+        val underRatio = HdrBracketMath.computeActualExposureRatio(
+            frameExpNs = underFrame.exposureTimeNs,
+            frameIso = underFrame.iso,
+            anchorExpNs = anchorFrame.exposureTimeNs,
+            anchorIso = anchorFrame.iso,
+        )
+        val overRatio = HdrBracketMath.computeActualExposureRatio(
+            frameExpNs = overFrame.exposureTimeNs,
+            frameIso = overFrame.iso,
+            anchorExpNs = anchorFrame.exposureTimeNs,
+            anchorIso = anchorFrame.iso,
+        )
+
+        val graded = renderHdrWithFilmShader(
+            anchorBmp = anchorBmp,
+            underBmp = underBmp,
+            overBmp = overBmp,
+            underShift = underShift,
+            overShift = overShift,
+            underRatio = underRatio,
+            overRatio = overRatio,
+            config = config,
+        )
+        anchorBmp.recycle()
+        underBmp.recycle()
+        overBmp.recycle()
+
+        finishExportBitmap(graded, config.deviceRotationDegrees)
+    }
+
+    private fun decodeCropCapBitmap(
+        jpegBytes: ByteArray,
+        config: CaptureProcessConfig,
+        targetW: Int? = null,
+        targetH: Int? = null,
+    ): Bitmap {
         val exif = ExifInterface(ByteArrayInputStream(jpegBytes))
         val exifOrientation = exif.getAttributeInt(
             ExifInterface.TAG_ORIENTATION,
@@ -60,14 +121,23 @@ object FilmPhotoExporter {
         )
         if (cropped !== upright) upright.recycle()
 
+        if (targetW != null && targetH != null && (cropped.width != targetW || cropped.height != targetH)) {
+            val scaled = Bitmap.createScaledBitmap(cropped, targetW, targetH, true)
+            if (scaled !== cropped) cropped.recycle()
+            return scaled
+        }
+
         val workBitmap = capLongEdge(cropped, MAX_EXPORT_LONG_EDGE)
         if (workBitmap !== cropped) cropped.recycle()
+        return workBitmap
+    }
 
-        val graded = renderWithFilmShader(workBitmap, config)
-        if (graded !== workBitmap) workBitmap.recycle()
-
+    private fun finishExportBitmap(
+        graded: Bitmap,
+        deviceRotationDegrees: Int,
+    ): ByteArray {
         val exportRotation = OrientationRotationMath.exportBitmapClockwiseRotation(
-            config.deviceRotationDegrees,
+            deviceRotationDegrees,
         )
         val finalBitmap = if (exportRotation != 0) {
             val mat = Matrix().apply { postRotate(exportRotation.toFloat()) }
@@ -89,7 +159,7 @@ object FilmPhotoExporter {
         val out = ByteArrayOutputStream(finalBitmap.width * finalBitmap.height / 4)
         finalBitmap.compress(Bitmap.CompressFormat.JPEG, 95, out)
         finalBitmap.recycle()
-        out.toByteArray()
+        return out.toByteArray()
     }
 
     private fun normalizeToPortraitScreen(
@@ -136,13 +206,112 @@ object FilmPhotoExporter {
         inputBitmap: Bitmap,
         config: CaptureProcessConfig,
     ): Bitmap {
-        val w = inputBitmap.width
-        val h = inputBitmap.height
+        return runWithOffscreenEgl(inputBitmap.width, inputBitmap.height, fallback = inputBitmap) {
+            var sourceTex = 0
+            try {
+                sourceTex = uploadBitmapTexture(inputBitmap)
+                runHalationAndCompositePasses(
+                    inputTex = sourceTex,
+                    w = inputBitmap.width,
+                    h = inputBitmap.height,
+                    isLinearInput = false,
+                    config = config,
+                )
+            } finally {
+                if (sourceTex != 0) GLES30.glDeleteTextures(1, intArrayOf(sourceTex), 0)
+            }
+        }
+    }
 
+    private fun renderHdrWithFilmShader(
+        anchorBmp: Bitmap,
+        underBmp: Bitmap,
+        overBmp: Bitmap,
+        underShift: AlignmentShift,
+        overShift: AlignmentShift,
+        underRatio: Float,
+        overRatio: Float,
+        config: CaptureProcessConfig,
+    ): Bitmap {
+        val w = anchorBmp.width
+        val h = anchorBmp.height
+        return runWithOffscreenEgl(w, h, fallback = anchorBmp) {
+            var anchorTex = 0
+            var underTex = 0
+            var overTex = 0
+            var fusionProgram = 0
+            var hdrFbo: FboTarget? = null
+            try {
+                anchorTex = uploadBitmapTexture(anchorBmp)
+                underTex = uploadBitmapTexture(underBmp)
+                overTex = uploadBitmapTexture(overBmp)
+
+                val (createdFbo, isFloatFbo) = GlProgramHelper.createHdrFboTarget(w, h)
+                hdrFbo = createdFbo
+                fusionProgram = GlProgramHelper.linkProgram(
+                    FilmShaderSources.FULLSCREEN_VERT,
+                    FilmShaderSources.hdrFusionFragment(outputLinearFloat = isFloatFbo),
+                )
+
+                val quadBuffer = GlProgramHelper.createQuadVertexBuffer()
+                GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, createdFbo.fboId)
+                GLES30.glViewport(0, 0, w, h)
+                GLES30.glUseProgram(fusionProgram)
+
+                GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+                GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, anchorTex)
+                GLES30.glUniform1i(GLES30.glGetUniformLocation(fusionProgram, "uAnchorTex"), 0)
+
+                GLES30.glActiveTexture(GLES30.GL_TEXTURE1)
+                GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, underTex)
+                GLES30.glUniform1i(GLES30.glGetUniformLocation(fusionProgram, "uUnderTex"), 1)
+
+                GLES30.glActiveTexture(GLES30.GL_TEXTURE2)
+                GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, overTex)
+                GLES30.glUniform1i(GLES30.glGetUniformLocation(fusionProgram, "uOverTex"), 2)
+
+                GLES30.glUniform2f(
+                    GLES30.glGetUniformLocation(fusionProgram, "uUnderShiftUv"),
+                    underShift.dxNorm,
+                    underShift.dyNorm,
+                )
+                GLES30.glUniform2f(
+                    GLES30.glGetUniformLocation(fusionProgram, "uOverShiftUv"),
+                    overShift.dxNorm,
+                    overShift.dyNorm,
+                )
+                GLES30.glUniform1f(GLES30.glGetUniformLocation(fusionProgram, "uUnderRatio"), underRatio)
+                GLES30.glUniform1f(GLES30.glGetUniformLocation(fusionProgram, "uOverRatio"), overRatio)
+
+                GlProgramHelper.drawFullscreenQuad(quadBuffer)
+
+                runHalationAndCompositePasses(
+                    inputTex = createdFbo.texId,
+                    w = w,
+                    h = h,
+                    isLinearInput = isFloatFbo,
+                    config = config,
+                )
+            } finally {
+                if (anchorTex != 0) GLES30.glDeleteTextures(1, intArrayOf(anchorTex), 0)
+                if (underTex != 0) GLES30.glDeleteTextures(1, intArrayOf(underTex), 0)
+                if (overTex != 0) GLES30.glDeleteTextures(1, intArrayOf(overTex), 0)
+                if (fusionProgram != 0) GLES30.glDeleteProgram(fusionProgram)
+                GlProgramHelper.deleteFboTarget(hdrFbo)
+            }
+        }
+    }
+
+    private inline fun runWithOffscreenEgl(
+        w: Int,
+        h: Int,
+        fallback: Bitmap,
+        block: () -> Bitmap,
+    ): Bitmap {
         val display = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
         val version = IntArray(2)
         if (!EGL14.eglInitialize(display, version, 0, version, 1)) {
-            return inputBitmap
+            return fallback
         }
 
         val configAttribs = intArrayOf(
@@ -159,7 +328,7 @@ object FilmPhotoExporter {
         EGL14.eglChooseConfig(display, configAttribs, 0, configs, 0, 1, numConfigs, 0)
         val eglConfig = configs[0] ?: run {
             EGL14.eglTerminate(display)
-            return inputBitmap
+            return fallback
         }
 
         val ctxAttribs = intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 3, EGL14.EGL_NONE)
@@ -171,10 +340,45 @@ object FilmPhotoExporter {
             EGL14.eglDestroySurface(display, surface)
             EGL14.eglDestroyContext(display, context)
             EGL14.eglTerminate(display)
-            return inputBitmap
+            return fallback
         }
 
-        var sourceTex = 0
+        return try {
+            block()
+        } finally {
+            EGL14.eglMakeCurrent(
+                display,
+                EGL14.EGL_NO_SURFACE,
+                EGL14.EGL_NO_SURFACE,
+                EGL14.EGL_NO_CONTEXT,
+            )
+            EGL14.eglDestroySurface(display, surface)
+            EGL14.eglDestroyContext(display, context)
+            EGL14.eglTerminate(display)
+        }
+    }
+
+    private fun uploadBitmapTexture(bitmap: Bitmap): Int {
+        val texIds = IntArray(1)
+        GLES30.glGenTextures(1, texIds, 0)
+        val texId = texIds[0]
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, texId)
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_LINEAR)
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_LINEAR)
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_CLAMP_TO_EDGE)
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_CLAMP_TO_EDGE)
+        GLUtils.texImage2D(GLES30.GL_TEXTURE_2D, 0, bitmap, 0)
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, 0)
+        return texId
+    }
+
+    private fun runHalationAndCompositePasses(
+        inputTex: Int,
+        w: Int,
+        h: Int,
+        isLinearInput: Boolean,
+        config: CaptureProcessConfig,
+    ): Bitmap {
         var customLutTex = 0
         var fboA: FboTarget? = null
         var fboB: FboTarget? = null
@@ -184,16 +388,6 @@ object FilmPhotoExporter {
 
         try {
             val quadBuffer = GlProgramHelper.createQuadVertexBuffer()
-            val texIds = IntArray(1)
-            GLES30.glGenTextures(1, texIds, 0)
-            sourceTex = texIds[0]
-            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, sourceTex)
-            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_LINEAR)
-            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_LINEAR)
-            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_CLAMP_TO_EDGE)
-            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_CLAMP_TO_EDGE)
-            GLUtils.texImage2D(GLES30.GL_TEXTURE_2D, 0, inputBitmap, 0)
-            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, 0)
 
             if (config.halationStrength > 0.001f) {
                 val quarterW = (w / 4).coerceAtLeast(32)
@@ -202,7 +396,10 @@ object FilmPhotoExporter {
                 fboB = GlProgramHelper.createFboTarget(quarterW, quarterH)
                 extractProgram = GlProgramHelper.linkProgram(
                     FilmShaderSources.FULLSCREEN_VERT,
-                    FilmShaderSources.halationExtractFragment(isExternalOes = false),
+                    FilmShaderSources.halationExtractFragment(
+                        isExternalOes = false,
+                        isLinearInput = isLinearInput,
+                    ),
                 )
                 blurProgram = GlProgramHelper.linkProgram(
                     FilmShaderSources.FULLSCREEN_VERT,
@@ -214,7 +411,7 @@ object FilmPhotoExporter {
                 GLES30.glViewport(0, 0, fboA.width, fboA.height)
                 GLES30.glUseProgram(extractProgram)
                 GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
-                GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, sourceTex)
+                GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, inputTex)
                 GLES30.glUniform1i(GLES30.glGetUniformLocation(extractProgram, "uSourceTex"), 0)
                 GlProgramHelper.drawFullscreenQuad(quadBuffer)
 
@@ -247,17 +444,21 @@ object FilmPhotoExporter {
                 GlProgramHelper.drawFullscreenQuad(quadBuffer)
             }
 
-            // Pass 4: Final film composite (GLUtils.texImage2D + glReadPixels already preserve upright rows with FULLSCREEN_VERT)
+            // Pass 4: Final film composite
             compositeProgram = GlProgramHelper.linkProgram(
                 FilmShaderSources.FULLSCREEN_VERT,
-                FilmShaderSources.filmCompositeFragment(isExternalOes = false, applyCropMask = false),
+                FilmShaderSources.filmCompositeFragment(
+                    isExternalOes = false,
+                    applyCropMask = false,
+                    isLinearInput = isLinearInput,
+                ),
             )
             GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
             GLES30.glViewport(0, 0, w, h)
             GLES30.glUseProgram(compositeProgram)
 
             GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
-            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, sourceTex)
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, inputTex)
             GLES30.glUniform1i(GLES30.glGetUniformLocation(compositeProgram, "uCameraTex"), 0)
 
             GLES30.glActiveTexture(GLES30.GL_TEXTURE1)
@@ -379,22 +580,12 @@ object FilmPhotoExporter {
                 copyPixelsFromBuffer(pixelBuf)
             }
         } finally {
-            if (sourceTex != 0) GLES30.glDeleteTextures(1, intArrayOf(sourceTex), 0)
             if (customLutTex != 0) GLES30.glDeleteTextures(1, intArrayOf(customLutTex), 0)
             GlProgramHelper.deleteFboTarget(fboA)
             GlProgramHelper.deleteFboTarget(fboB)
             if (extractProgram != 0) GLES30.glDeleteProgram(extractProgram)
             if (blurProgram != 0) GLES30.glDeleteProgram(blurProgram)
             if (compositeProgram != 0) GLES30.glDeleteProgram(compositeProgram)
-            EGL14.eglMakeCurrent(
-                display,
-                EGL14.EGL_NO_SURFACE,
-                EGL14.EGL_NO_SURFACE,
-                EGL14.EGL_NO_CONTEXT,
-            )
-            EGL14.eglDestroySurface(display, surface)
-            EGL14.eglDestroyContext(display, context)
-            EGL14.eglTerminate(display)
         }
     }
 }

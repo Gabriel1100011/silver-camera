@@ -31,7 +31,90 @@ void main() {
 }
 """
 
-    fun halationExtractFragment(isExternalOes: Boolean): String {
+    fun hdrFusionFragment(outputLinearFloat: Boolean = true): String {
+        val outputExpr = if (outputLinearFloat) {
+            "fragColor = vec4(max(hdrLin, 0.0), 1.0);"
+        } else {
+            "vec3 comp = hdrLin / (1.0 + hdrLin * 0.35);\n    fragColor = vec4(pow(clamp(comp, 0.0, 1.0), vec3(1.0 / 2.2)), 1.0);"
+        }
+        return """#version 300 es
+precision highp float;
+
+in vec2 vTexCoord;
+out vec4 fragColor;
+
+uniform sampler2D uAnchorTex;
+uniform sampler2D uUnderTex;
+uniform sampler2D uOverTex;
+uniform vec2 uUnderShiftUv;
+uniform vec2 uOverShiftUv;
+uniform float uUnderRatio;
+uniform float uOverRatio;
+
+float exposedWeight(vec3 srgb) {
+    float l = dot(srgb, vec3(0.2126, 0.7152, 0.0722));
+    float d = l - 0.50;
+    return exp(-12.5 * d * d) + 0.015;
+}
+
+void main() {
+    vec2 uvA = vTexCoord;
+    vec2 uvU = uvA + uUnderShiftUv;
+    vec2 uvO = uvA + uOverShiftUv;
+
+    vec3 sA = texture(uAnchorTex, uvA).rgb;
+    vec3 sU = texture(uUnderTex, clamp(uvU, 0.0, 1.0)).rgb;
+    vec3 sO = texture(uOverTex, clamp(uvO, 0.0, 1.0)).rgb;
+
+    vec3 linA = pow(max(sA, 0.0), vec3(2.2));
+    vec3 linU = pow(max(sU, 0.0), vec3(2.2));
+    vec3 linO = pow(max(sO, 0.0), vec3(2.2));
+
+    vec3 radU = linU / max(uUnderRatio, 0.05);
+    vec3 radO = linO / max(uOverRatio, 0.05);
+
+    float wA = exposedWeight(sA);
+    float wU = exposedWeight(sU);
+    float wO = exposedWeight(sO);
+
+    // Bounds mask for shifted bracket UVs
+    if (uvU.x < 0.0 || uvU.x > 1.0 || uvU.y < 0.0 || uvU.y > 1.0) wU = 0.0;
+    if (uvO.x < 0.0 || uvO.x > 1.0 || uvO.y < 0.0 || uvO.y > 1.0) wO = 0.0;
+
+    // Deghosting: reject pixels whose radiance diverges from anchor (unless anchor clipped)
+    float anchorMax = max(sA.r, max(sA.g, sA.b));
+    float anchorMin = min(sA.r, min(sA.g, sA.b));
+    float diffU = length(radU - linA) / max(length(linA), 0.08);
+    float diffO = length(radO - linA) / max(length(linA), 0.08);
+    float ghostU = (anchorMax > 0.90) ? 1.0 : (1.0 - smoothstep(0.38, 0.88, diffU));
+    float ghostO = (anchorMin < 0.08) ? 1.0 : (1.0 - smoothstep(0.38, 0.88, diffO));
+
+    wU *= ghostU;
+    wO *= ghostO;
+
+    // Boost underexposed weight where anchor highlights clip, and overexposed weight in deep shadows
+    if (anchorMax > 0.88) {
+        float hiMix = smoothstep(0.88, 0.99, anchorMax);
+        wU = mix(wU, max(wU, 1.4), hiMix);
+        wA *= (1.0 - 0.72 * hiMix);
+    }
+    if (anchorMin < 0.09) {
+        float shMix = 1.0 - smoothstep(0.01, 0.09, anchorMin);
+        wO = mix(wO, max(wO, 1.25 * ghostO), shMix);
+    }
+
+    float sumW = max(wA + wU + wO, 0.0001);
+    vec3 hdrLin = (linA * wA + radU * wU + radO * wO) / sumW;
+
+    $outputExpr
+}
+"""
+    }
+
+    fun halationExtractFragment(
+        isExternalOes: Boolean,
+        isLinearInput: Boolean = false,
+    ): String {
         val ext = if (isExternalOes) "#extension GL_OES_EGL_image_external_essl3 : require\n" else ""
         val samplerType = if (isExternalOes) "samplerExternalOES" else "sampler2D"
         val sampleExpr = if (isExternalOes) {
@@ -40,6 +123,11 @@ void main() {
             "vec3 c = texture(uSourceTex, vTexCoord).rgb;"
         }
         val uniformMatrix = if (isExternalOes) "uniform mat4 uTexMatrix;\n" else ""
+        val linearizeExpr = if (isLinearInput) {
+            "vec3 lin = max(c, 0.0);"
+        } else {
+            "vec3 lin = pow(max(c, 0.0), vec3(2.2));"
+        }
 
         return """#version 300 es
 ${ext}precision highp float;
@@ -51,7 +139,7 @@ uniform $samplerType uSourceTex;
 $uniformMatrix
 void main() {
     $sampleExpr
-    vec3 lin = pow(max(c, 0.0), vec3(2.2));
+    $linearizeExpr
     float peak = max(lin.r, max(lin.g, lin.b));
     float energy = smoothstep(0.74, 1.05, peak);
     // Warm-biased anti-remjet scatter source
@@ -130,6 +218,7 @@ void main() {
     fun filmCompositeFragment(
         isExternalOes: Boolean,
         applyCropMask: Boolean,
+        isLinearInput: Boolean = false,
     ): String {
         val ext = if (isExternalOes) "#extension GL_OES_EGL_image_external_essl3 : require\n" else ""
         val samplerType = if (isExternalOes) "samplerExternalOES" else "sampler2D"
@@ -408,7 +497,7 @@ vec3 applyPan400(vec3 lin) {
 void main() {
 $cropCheck
     $sampleExpr
-    vec3 lin = pow(max(srgb, 0.0), vec3(2.2));
+    ${if (isLinearInput) "vec3 lin = max(srgb, 0.0);\n    lin = (lin > vec3(0.85)) ? (vec3(0.85) + 0.15 * tanh((lin - 0.85) / 0.65)) : lin;" else "vec3 lin = pow(max(srgb, 0.0), vec3(2.2));"}
 
     // Continuous WB temperature shift (custom Kelvin or fallback when hardware AWB presets unavailable)
     if (abs(uFallbackWbShift) > 0.005) {

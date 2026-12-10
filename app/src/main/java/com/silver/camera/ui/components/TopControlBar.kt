@@ -28,6 +28,8 @@ import androidx.compose.material.icons.rounded.FlashOn
 import androidx.compose.material.icons.rounded.Grain
 import androidx.compose.material.icons.rounded.GridOff
 import androidx.compose.material.icons.rounded.GridOn
+import androidx.compose.material.icons.rounded.HdrOff
+import androidx.compose.material.icons.rounded.HdrOn
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material3.Icon
@@ -44,8 +46,10 @@ import androidx.compose.ui.unit.dp
 import com.silver.camera.model.ActiveDrawer
 import com.silver.camera.model.AspectFrame
 import com.silver.camera.model.BwLightFilter
+import com.silver.camera.model.CaptureFormat
 import com.silver.camera.model.FlashMode
 import com.silver.camera.model.GridOverlayMode
+import com.silver.camera.model.HdrMode
 import com.silver.camera.ui.glass.LiquidGlassIconButton
 import com.silver.camera.ui.glass.LiquidGlassPanel
 import com.silver.camera.ui.glass.LiquidGlassPill
@@ -63,6 +67,10 @@ fun TopControlBar(
     isAeAfLocked: Boolean,
     isCustomGrain: Boolean,
     halationEnabled: Boolean,
+    hdrMode: HdrMode,
+    isHdrAvailable: Boolean,
+    captureFormat: CaptureFormat,
+    supportsRaw: Boolean,
     accentColor: Color,
     iconRotationDegrees: Float,
     onCycleFlash: () -> Unit,
@@ -71,6 +79,8 @@ fun TopControlBar(
     onSelectAspectFrame: (AspectFrame) -> Unit,
     onToggleGrainDrawer: () -> Unit,
     onToggleHalation: () -> Unit,
+    onToggleHdr: () -> Unit,
+    onCycleCaptureFormat: () -> Unit,
     onCycleBwFilter: () -> Unit,
     onUnlockAeAf: () -> Unit,
     modifier: Modifier = Modifier,
@@ -127,7 +137,7 @@ fun TopControlBar(
                 ) {
                     // Row 1: Quick icon toggles
                     Row(
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         if (hasFlash) {
@@ -143,7 +153,7 @@ fun TopControlBar(
                             }
                             LiquidGlassIconButton(
                                 onClick = onCycleFlash,
-                                size = 40.dp,
+                                size = 38.dp,
                                 accentColor = SilverColors.FlashActiveAmber,
                                 isActive = flashMode == FlashMode.ON,
                             ) {
@@ -152,7 +162,7 @@ fun TopControlBar(
                                         imageVector = flashIcon,
                                         contentDescription = "Flash ${flashMode.name}",
                                         tint = flashTint,
-                                        modifier = Modifier.size(19.dp),
+                                        modifier = Modifier.size(18.dp),
                                     )
                                 }
                             }
@@ -165,7 +175,7 @@ fun TopControlBar(
                         }
                         LiquidGlassIconButton(
                             onClick = onCycleGrid,
-                            size = 40.dp,
+                            size = 38.dp,
                             accentColor = accentColor,
                             isActive = gridMode != GridOverlayMode.OFF,
                         ) {
@@ -178,14 +188,14 @@ fun TopControlBar(
                                     } else {
                                         SilverColors.GlassTextSecondary
                                     },
-                                    modifier = Modifier.size(19.dp),
+                                    modifier = Modifier.size(18.dp),
                                 )
                             }
                         }
 
                         LiquidGlassIconButton(
                             onClick = onToggleGrainDrawer,
-                            size = 40.dp,
+                            size = 38.dp,
                             accentColor = accentColor,
                             isActive = isCustomGrain,
                         ) {
@@ -194,14 +204,14 @@ fun TopControlBar(
                                     imageVector = Icons.Rounded.Grain,
                                     contentDescription = "Film Grain",
                                     tint = if (isCustomGrain) accentColor else SilverColors.GlassTextSecondary,
-                                    modifier = Modifier.size(19.dp),
+                                    modifier = Modifier.size(18.dp),
                                 )
                             }
                         }
 
                         LiquidGlassIconButton(
                             onClick = onToggleHalation,
-                            size = 40.dp,
+                            size = 38.dp,
                             accentColor = SilverColors.ColorNight800TAccent,
                             isActive = halationEnabled,
                         ) {
@@ -214,6 +224,23 @@ fun TopControlBar(
                                     } else {
                                         SilverColors.GlassTextSecondary
                                     },
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
+
+                        val hdrActive = hdrMode == HdrMode.ON && isHdrAvailable
+                        LiquidGlassIconButton(
+                            onClick = onToggleHdr,
+                            size = 38.dp,
+                            accentColor = accentColor,
+                            isActive = hdrActive,
+                        ) {
+                            RotatingContent(rotationDegrees = iconRotationDegrees) {
+                                Icon(
+                                    imageVector = if (hdrActive) Icons.Rounded.HdrOn else Icons.Rounded.HdrOff,
+                                    contentDescription = if (hdrActive) "HDR On" else "HDR Off",
+                                    tint = if (hdrActive) accentColor else SilverColors.GlassTextSecondary,
                                     modifier = Modifier.size(19.dp),
                                 )
                             }
@@ -223,14 +250,14 @@ fun TopControlBar(
                             val filterColor = Color(bwFilter.tintColorArgb)
                             LiquidGlassIconButton(
                                 onClick = onCycleBwFilter,
-                                size = 40.dp,
+                                size = 38.dp,
                                 accentColor = filterColor,
                                 isActive = bwFilter != BwLightFilter.NONE,
                             ) {
                                 RotatingContent(rotationDegrees = iconRotationDegrees) {
                                     Box(
                                         modifier = Modifier
-                                            .size(24.dp)
+                                            .size(22.dp)
                                             .clip(CircleShape)
                                             .background(
                                                 if (bwFilter == BwLightFilter.NONE) {
@@ -255,7 +282,7 @@ fun TopControlBar(
                         if (isAeAfLocked) {
                             LiquidGlassIconButton(
                                 onClick = onUnlockAeAf,
-                                size = 40.dp,
+                                size = 38.dp,
                                 accentColor = accentColor,
                                 isActive = true,
                             ) {
@@ -264,7 +291,7 @@ fun TopControlBar(
                                         imageVector = Icons.Rounded.LockOpen,
                                         contentDescription = "Unlock AE/AF",
                                         tint = accentColor,
-                                        modifier = Modifier.size(18.dp),
+                                        modifier = Modifier.size(17.dp),
                                     )
                                 }
                             }
@@ -291,6 +318,26 @@ fun TopControlBar(
                                     color = if (isSelected) accentColor else SilverColors.GlassTextPrimary,
                                 )
                             }
+                        }
+                    }
+
+                    // Row 3: Capture Output Format pill (JPG / DNG / RAW+JPG) when RAW_SENSOR is supported
+                    if (supportsRaw) {
+                        LiquidGlassPill(
+                            onClick = onCycleCaptureFormat,
+                            accentColor = accentColor,
+                            isActive = captureFormat != CaptureFormat.JPEG,
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                        ) {
+                            Text(
+                                text = "FORMAT · ${captureFormat.shortLabel}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (captureFormat != CaptureFormat.JPEG) {
+                                    accentColor
+                                } else {
+                                    SilverColors.GlassTextSecondary
+                                },
+                            )
                         }
                     }
                 }

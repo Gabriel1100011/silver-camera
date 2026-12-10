@@ -27,15 +27,19 @@ import com.silver.camera.model.AspectFrame
 import com.silver.camera.model.AwbTarget
 import com.silver.camera.model.BwLightFilter
 import com.silver.camera.model.CameraUiState
+import com.silver.camera.model.CaptureFormat
 import com.silver.camera.model.CustomFilmFilter
 import com.silver.camera.model.CustomWbTarget
 import com.silver.camera.model.ExposureMode
 import com.silver.camera.model.FilmPresetOption
 import com.silver.camera.model.FilmStock
 import com.silver.camera.model.FilterDialogState
+import com.silver.camera.model.FlashMode
 import com.silver.camera.model.FocusIndicatorState
 import com.silver.camera.model.FocalLengthMath
 import com.silver.camera.model.GrainMath
+import com.silver.camera.model.HdrBracketMath
+import com.silver.camera.model.HdrMode
 import com.silver.camera.model.LensFacing
 import com.silver.camera.model.OrientationRotationMath
 import com.silver.camera.model.ShutterSpeedStop
@@ -177,6 +181,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     activeFilterId = active.id,
                     filmStock = active.builtInStock ?: provisional.filmStock,
                     halationEnabled = resolvedHalation,
+                    hdrMode = saved.hdrMode,
+                    captureFormat = saved.captureFormat,
                 )
             }
             val activeCustom = _uiState.value.activeFilmPreset.customFilter
@@ -712,10 +718,50 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     fun cycleFlashMode() {
         haptics.modeSwitch()
-        val next = _uiState.value.flashMode.next()
-        _uiState.update { it.copy(flashMode = next) }
+        val state = _uiState.value
+        val next = state.flashMode.next()
+        val disableHdr = next == FlashMode.ON && state.hdrMode == HdrMode.ON
+        _uiState.update {
+            it.copy(
+                flashMode = next,
+                hdrMode = if (disableHdr) HdrMode.OFF else it.hdrMode,
+                statusNotice = if (disableHdr) "HDR turned off while Flash is ON" else it.statusNotice,
+            )
+        }
         pushCameraSettings()
-        viewModelScope.launch { prefsRepo.updateFlashMode(next) }
+        viewModelScope.launch {
+            prefsRepo.updateFlashMode(next)
+            if (disableHdr) prefsRepo.updateHdrMode(HdrMode.OFF)
+        }
+    }
+
+    fun toggleHdrMode() {
+        val state = _uiState.value
+        val next = if (state.hdrMode == HdrMode.ON) HdrMode.OFF else HdrMode.ON
+        if (next == HdrMode.ON) {
+            if (!state.capabilities.supportsManualSensor) {
+                _uiState.update { it.copy(statusNotice = "HDR requires manual sensor support") }
+                return
+            }
+            if (state.flashMode == FlashMode.ON) {
+                _uiState.update { it.copy(statusNotice = "Turn off Flash to enable HDR") }
+                return
+            }
+        }
+        haptics.modeSwitch()
+        _uiState.update { it.copy(hdrMode = next) }
+        pushCameraSettings()
+        viewModelScope.launch { prefsRepo.updateHdrMode(next) }
+    }
+
+    fun cycleCaptureFormat() {
+        val state = _uiState.value
+        if (!state.capabilities.supportsRaw) return
+        haptics.modeSwitch()
+        val next = state.captureFormat.next()
+        _uiState.update { it.copy(captureFormat = next) }
+        pushCameraSettings()
+        viewModelScope.launch { prefsRepo.updateCaptureFormat(next) }
     }
 
     fun cycleGridMode() {
@@ -821,49 +867,70 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             result.onSuccess { raw ->
                 viewModelScope.launch {
                     runCatching {
-                        val processedBytes = FilmPhotoExporter.processAndExport(
-                            jpegBytes = raw.jpegBytes,
-                            config = CaptureProcessConfig(
-                                filmStock = captureStock,
-                                bwFilter = captureFilter,
-                                aspectFrame = captureFrame,
-                                fallbackWbShift = captureWbShift,
-                                isFrontFacing = raw.isFrontFacing,
-                                deviceRotationDegrees = raw.deviceRotationDegrees,
-                                grainStrength = captureGrainStrength,
-                                grainGridSize = captureGrainGridSize,
-                                shaderId = if (captureCustom != null) 3 else captureStock.shaderId,
-                                halationStrength = captureHalationStrength,
-                                customIsBw = captureCustom?.supportsBwFilters == true,
-                                useBwFilterOverride = captureCustom?.supportsBwFilters == true &&
-                                    captureFilter != BwLightFilter.NONE,
-                                vignetteStrength = vignetteStrength,
-                                vignetteStart = vignetteStart,
-                                customLutBytes = captureLutBytes,
-                            ),
+                        val baseTimestamp = mediaRepo.newCaptureTimestamp()
+                        var savedDngUri: android.net.Uri? = null
+                        val dngBytes = raw.dngBytes
+                        if (dngBytes != null) {
+                            savedDngUri = mediaRepo.saveDng(dngBytes, baseTimestamp = baseTimestamp)
+                        }
+
+                        var savedJpegUri: android.net.Uri? = null
+                        val processConfig = CaptureProcessConfig(
+                            filmStock = captureStock,
+                            bwFilter = captureFilter,
+                            aspectFrame = captureFrame,
+                            fallbackWbShift = captureWbShift,
+                            isFrontFacing = raw.isFrontFacing,
+                            deviceRotationDegrees = raw.deviceRotationDegrees,
+                            grainStrength = captureGrainStrength,
+                            grainGridSize = captureGrainGridSize,
+                            shaderId = if (captureCustom != null) 3 else captureStock.shaderId,
+                            halationStrength = captureHalationStrength,
+                            customIsBw = captureCustom?.supportsBwFilters == true,
+                            useBwFilterOverride = captureCustom?.supportsBwFilters == true &&
+                                captureFilter != BwLightFilter.NONE,
+                            vignetteStrength = vignetteStrength,
+                            vignetteStart = vignetteStart,
+                            customLutBytes = captureLutBytes,
                         )
-                        val savedUri = mediaRepo.savePhotoWithExif(
-                            jpegBytes = processedBytes,
-                            metadata = PhotoExifMetadata(
-                                filmStock = captureStock,
-                                bwFilter = captureFilter,
-                                aspectFrame = captureFrame,
-                                exposureMode = captureExposureMode,
-                                exposureTimeNs = raw.exposureTimeNs,
-                                iso = raw.iso,
-                                focalLength35mm = captureFocalMm,
-                                whiteBalanceSummary = captureWbSummary,
-                                filmDisplayName = activePreset.displayName,
-                                supportsBwFilters = activePreset.supportsBwFilters,
-                                halationEnabled = current.halationEnabled,
-                            ),
-                        )
-                        val thumb = mediaRepo.loadThumbnail(savedUri, 160)
+                        val hdrFrames = raw.hdrFrames
+                        val singleJpeg = raw.jpegBytes
+                        val processedBytes = when {
+                            raw.isHdrCapture && hdrFrames != null && hdrFrames.size >= 3 ->
+                                FilmPhotoExporter.processHdrAndExport(hdrFrames, processConfig)
+                            singleJpeg != null ->
+                                FilmPhotoExporter.processAndExport(singleJpeg, processConfig)
+                            else -> null
+                        }
+                        if (processedBytes != null) {
+                            savedJpegUri = mediaRepo.savePhotoWithExif(
+                                jpegBytes = processedBytes,
+                                metadata = PhotoExifMetadata(
+                                    filmStock = captureStock,
+                                    bwFilter = captureFilter,
+                                    aspectFrame = captureFrame,
+                                    exposureMode = captureExposureMode,
+                                    exposureTimeNs = raw.exposureTimeNs,
+                                    iso = raw.iso,
+                                    focalLength35mm = captureFocalMm,
+                                    whiteBalanceSummary = captureWbSummary,
+                                    filmDisplayName = activePreset.displayName,
+                                    supportsBwFilters = activePreset.supportsBwFilters,
+                                    halationEnabled = current.halationEnabled,
+                                    isHdr = raw.isHdrCapture,
+                                ),
+                                baseTimestamp = baseTimestamp,
+                            )
+                        }
+
+                        val displayUri = savedJpegUri ?: savedDngUri
+                            ?: error("No output image was produced")
+                        val thumb = mediaRepo.loadThumbnail(displayUri, 160)
                         _lastThumbnail.value = thumb
                         _uiState.update { state ->
                             state.copy(
                                 isCapturing = false,
-                                lastPhotoUri = savedUri,
+                                lastPhotoUri = displayUri,
                                 lastPhotoThumbnailVersion = state.lastPhotoThumbnailVersion + 1L,
                             )
                         }
@@ -931,6 +998,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     null
                 },
                 awbTargetOverride = awbOverride,
+                hdrMode = if (state.isHdrEffective) HdrMode.ON else HdrMode.OFF,
+                captureFormat = state.effectiveCaptureFormat,
             ),
         )
     }

@@ -57,6 +57,24 @@ object OrientationRotationMath {
     }
 
     /**
+     * Standard EXIF orientation tag (1=0°, 6=90°, 3=180°, 8=270°) for DngCreator.
+     */
+    fun computeDngExifOrientation(
+        sensorOrientation: Int,
+        deviceRotationDegrees: Int,
+        isFrontFacing: Boolean,
+    ): Int {
+        val sign = if (isFrontFacing) -1 else 1
+        val total = ((sensorOrientation + deviceRotationDegrees * sign) % 360 + 360) % 360
+        return when (total) {
+            90 -> 6
+            180 -> 3
+            270 -> 8
+            else -> 1
+        }
+    }
+
+    /**
      * Computes the shortest continuous rotation angle from [currentAngle] to [targetNormalizedDegrees],
      * avoiding full 270° spins across the 0° / 360° boundary.
      */
