@@ -132,9 +132,6 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             }
         },
         onAfStateChanged = { afState ->
-            if (afState == AfLockState.FOCUSED) {
-                haptics.dialTick()
-            }
             _uiState.update { state ->
                 state.copy(
                     afLockState = afState,
@@ -879,11 +876,6 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun tapToFocus(normX: Float, normY: Float, lockAeAf: Boolean) {
-        if (lockAeAf) {
-            haptics.focusLock()
-        } else {
-            haptics.dialTick()
-        }
         val state = _uiState.value
         val initialAf = if (state.effectiveFocusMode == FocusMode.MANUAL) {
             AfLockState.FOCUSED
