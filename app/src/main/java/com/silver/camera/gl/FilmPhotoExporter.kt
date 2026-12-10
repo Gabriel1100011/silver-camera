@@ -216,6 +216,7 @@ object FilmPhotoExporter {
                     h = inputBitmap.height,
                     isLinearInput = false,
                     config = config,
+                    fallback = inputBitmap,
                 )
             } finally {
                 if (sourceTex != 0) GLES30.glDeleteTextures(1, intArrayOf(sourceTex), 0)
@@ -252,6 +253,16 @@ object FilmPhotoExporter {
                     FilmShaderSources.FULLSCREEN_VERT,
                     FilmShaderSources.hdrFusionFragment(outputLinearFloat = isFloatFbo),
                 )
+                if (fusionProgram == 0) {
+                    return@runWithOffscreenEgl runHalationAndCompositePasses(
+                        inputTex = anchorTex,
+                        w = w,
+                        h = h,
+                        isLinearInput = false,
+                        config = config,
+                        fallback = anchorBmp,
+                    )
+                }
 
                 val quadBuffer = GlProgramHelper.createQuadVertexBuffer()
                 GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, createdFbo.fboId)
@@ -291,6 +302,7 @@ object FilmPhotoExporter {
                     h = h,
                     isLinearInput = isFloatFbo,
                     config = config,
+                    fallback = anchorBmp,
                 )
             } finally {
                 if (anchorTex != 0) GLES30.glDeleteTextures(1, intArrayOf(anchorTex), 0)
@@ -378,6 +390,7 @@ object FilmPhotoExporter {
         h: Int,
         isLinearInput: Boolean,
         config: CaptureProcessConfig,
+        fallback: Bitmap,
     ): Bitmap {
         var customLutTex = 0
         var fboA: FboTarget? = null
@@ -453,6 +466,10 @@ object FilmPhotoExporter {
                     isLinearInput = isLinearInput,
                 ),
             )
+            if (compositeProgram == 0) {
+                android.util.Log.e("FilmPhotoExporter", "Composite shader program failed to link; returning fallback bitmap")
+                return fallback
+            }
             GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
             GLES30.glViewport(0, 0, w, h)
             GLES30.glUseProgram(compositeProgram)

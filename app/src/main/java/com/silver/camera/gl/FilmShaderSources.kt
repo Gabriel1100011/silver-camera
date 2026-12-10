@@ -431,6 +431,10 @@ float softHighlightRolloff(float v) {
     return (v > 0.85) ? (0.85 + 0.15 * tanh((v - 0.85) / 0.35)) : v;
 }
 
+float hdrHighlightShoulder(float v) {
+    return (v > 0.85) ? (0.85 + 0.15 * tanh((v - 0.85) / 0.65)) : v;
+}
+
 vec3 applyColor200(vec3 lin) {
     // Color 200D (Lightroom PV2012 reference): Exposure +0.35 EV with soft highlight rolloff
     vec3 exposed = lin * 1.27456;
@@ -497,7 +501,7 @@ vec3 applyPan400(vec3 lin) {
 void main() {
 $cropCheck
     $sampleExpr
-    ${if (isLinearInput) "vec3 lin = max(srgb, 0.0);\n    lin = (lin > vec3(0.85)) ? (vec3(0.85) + 0.15 * tanh((lin - 0.85) / 0.65)) : lin;" else "vec3 lin = pow(max(srgb, 0.0), vec3(2.2));"}
+    ${if (isLinearInput) "vec3 lin = max(srgb, 0.0);\n    lin = vec3(\n        hdrHighlightShoulder(lin.r),\n        hdrHighlightShoulder(lin.g),\n        hdrHighlightShoulder(lin.b)\n    );" else "vec3 lin = pow(max(srgb, 0.0), vec3(2.2));"}
 
     // Continuous WB temperature shift (custom Kelvin or fallback when hardware AWB presets unavailable)
     if (abs(uFallbackWbShift) > 0.005) {

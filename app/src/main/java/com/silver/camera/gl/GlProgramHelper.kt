@@ -125,6 +125,10 @@ object GlProgramHelper {
         val safeW = width.coerceAtLeast(2)
         val safeH = height.coerceAtLeast(2)
 
+        while (GLES30.glGetError() != GLES30.GL_NO_ERROR) {
+            // Drain stale GL errors before probing RGBA16F
+        }
+
         val texIds = IntArray(1)
         GLES30.glGenTextures(1, texIds, 0)
         val texId = texIds[0]
@@ -156,11 +160,12 @@ object GlProgramHelper {
             texId,
             0,
         )
+        val glErr = GLES30.glGetError()
         val status = GLES30.glCheckFramebufferStatus(GLES30.GL_FRAMEBUFFER)
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, 0)
 
-        if (status == GLES30.GL_FRAMEBUFFER_COMPLETE) {
+        if (glErr == GLES30.GL_NO_ERROR && status == GLES30.GL_FRAMEBUFFER_COMPLETE) {
             return FboTarget(fboId = fboId, texId = texId, width = safeW, height = safeH) to true
         }
 

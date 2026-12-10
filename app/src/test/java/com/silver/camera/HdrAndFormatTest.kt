@@ -165,7 +165,8 @@ class HdrAndFormatTest {
             applyCropMask = false,
             isLinearInput = true,
         )
-        assertTrue(compositeLin.contains("vec3 lin = max(srgb, 0.0);"))
+        assertTrue(compositeLin.contains("hdrHighlightShoulder(lin.r)"))
+        assertFalse(compositeLin.contains("lin > vec3("))
         assertTrue(compositeLin.contains("color200MasterCurve"))
     }
 }
