@@ -21,6 +21,7 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.util.Log
 import android.view.Surface
+import com.silver.camera.model.AfLockState
 import com.silver.camera.model.AwbTarget
 import com.silver.camera.model.CameraCapabilities
 import com.silver.camera.model.CaptureFormat
@@ -28,6 +29,8 @@ import com.silver.camera.model.ExposureLimitState
 import com.silver.camera.model.ExposureMode
 import com.silver.camera.model.FilmStock
 import com.silver.camera.model.FlashMode
+import com.silver.camera.model.FocusMath
+import com.silver.camera.model.FocusMode
 import com.silver.camera.model.HdrBracketMath
 import com.silver.camera.model.HdrMode
 import com.silver.camera.model.LensFacing
@@ -56,6 +59,8 @@ data class CameraSettingsSnapshot(
     val awbTargetOverride: AwbTarget? = null,
     val hdrMode: HdrMode = HdrMode.OFF,
     val captureFormat: CaptureFormat = CaptureFormat.JPEG,
+    val focusMode: FocusMode = FocusMode.AF_C,
+    val manualFocusPosition: Float = 0.72f,
 )
 
 data class CapturedBracketFrame(
@@ -85,6 +90,7 @@ class Camera2Controller(
     private val onCapabilitiesUpdated: (CameraCapabilities) -> Unit,
     private val onFallbackWbChanged: (Float) -> Unit,
     private val onLiveExposureUpdated: (iso: Int, shutterNs: Long, limitState: ExposureLimitState) -> Unit,
+    private val onAfStateChanged: (AfLockState) -> Unit,
     private val onError: (String) -> Unit,
 ) {
     companion object {
@@ -122,6 +128,16 @@ class Camera2Controller(
 
     @Volatile
     private var focusNormY = 0.5f
+
+    @Volatile
+    private var tapAfActive = false
+
+    private var tapAfResetRunnable: Runnable? = null
+    private var faceMeteringRegions: Array<MeteringRectangle>? = null
+    private var lastFaceUpdateMs: Long = 0L
+    private var lastFaceSeenMs: Long = 0L
+    private var lastFaceCenterX: Int = 0
+    private var lastFaceCenterY: Int = 0
 
     @Volatile
     private var lastAutoExposureNs: Long = 8_000_000L
@@ -366,12 +382,46 @@ class Camera2Controller(
 
         if (prev.lensFacing != newSettings.lensFacing) {
             isAeAfLocked = false
+            tapAfActive = false
             activeMeteringRegions = null
+            faceMeteringRegions = null
             cameraHandler?.post {
+                tapAfResetRunnable?.let { cameraHandler?.removeCallbacks(it) }
+                tapAfResetRunnable = null
                 closeCameraInternal()
                 openCameraInternal()
             }
             return
+        }
+
+        if (prev.focusMode != newSettings.focusMode) {
+            tapAfActive = false
+            activeMeteringRegions = null
+            faceMeteringRegions = null
+            cameraHandler?.post {
+                tapAfResetRunnable?.let { cameraHandler?.removeCallbacks(it) }
+                tapAfResetRunnable = null
+                val device = cameraDevice
+                val session = captureSession
+                val surface = previewSurface
+                val info = selectedInfo
+                if (device != null && session != null && surface != null && info != null) {
+                    try {
+                        val cancelBuilder = device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW)
+                        cancelBuilder.addTarget(surface)
+                        configureCommonParams(cancelBuilder, info, newSettings)
+                        cancelBuilder.set(
+                            CaptureRequest.CONTROL_AF_TRIGGER,
+                            CaptureRequest.CONTROL_AF_TRIGGER_CANCEL,
+                        )
+                        session.capture(cancelBuilder.build(), captureCallback, cameraHandler)
+                    } catch (e: Throwable) {
+                        Log.w(TAG, "focusMode cancel failed", e)
+                    }
+                }
+                onAfStateChanged(AfLockState.IDLE)
+                applyRepeatingRequest()
+            }
         }
 
         if (prev.exposureMode != ExposureMode.SHUTTER_PRIORITY &&
@@ -444,39 +494,103 @@ class Camera2Controller(
             val info = selectedInfo ?: return@post
             val surface = previewSurface ?: return@post
 
+            tapAfResetRunnable?.let { cameraHandler?.removeCallbacks(it) }
+            tapAfResetRunnable = null
+
             val rect = mapNormPointToSensorRect(focusNormX, focusNormY, info, settings.zoomRatio)
             val regions = arrayOf(MeteringRectangle(rect, MeteringRectangle.METERING_WEIGHT_MAX))
             activeMeteringRegions = regions
 
+            val effectiveFocus = FocusMath.resolveEffectiveFocusMode(
+                requested = settings.focusMode,
+                supportsManualFocus = info.capabilities.supportsManualFocus,
+                supportsFaceDetect = info.capabilities.supportsFaceDetect,
+            )
+
+            if (effectiveFocus == FocusMode.MANUAL) {
+                tapAfActive = false
+                applyRepeatingRequest()
+                onAfStateChanged(AfLockState.FOCUSED)
+                return@post
+            }
+
+            tapAfActive = true
+            onAfStateChanged(AfLockState.SCANNING)
+
             try {
+                // Step 1: Cancel any prior AF lock in AUTO mode
+                val cancelBuilder = device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW)
+                cancelBuilder.addTarget(surface)
+                configureCommonParams(cancelBuilder, info, settings)
+                cancelBuilder.set(
+                    CaptureRequest.CONTROL_AF_TRIGGER,
+                    CaptureRequest.CONTROL_AF_TRIGGER_CANCEL,
+                )
+                session.capture(cancelBuilder.build(), captureCallback, cameraHandler)
+
+                // Step 2: Update repeating request in CONTROL_AF_MODE_AUTO with regions so scan isn't aborted
+                applyRepeatingRequest()
+
+                // Step 3: Trigger one-shot AF scan
                 val triggerBuilder = device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW)
                 triggerBuilder.addTarget(surface)
                 meteringReader?.surface?.let { triggerBuilder.addTarget(it) }
                 configureCommonParams(triggerBuilder, info, settings)
-                triggerBuilder.set(CaptureRequest.CONTROL_AF_REGIONS, regions)
-                triggerBuilder.set(CaptureRequest.CONTROL_AE_REGIONS, regions)
-                triggerBuilder.set(
-                    CaptureRequest.CONTROL_AF_MODE,
-                    CaptureRequest.CONTROL_AF_MODE_AUTO,
-                )
                 triggerBuilder.set(
                     CaptureRequest.CONTROL_AF_TRIGGER,
                     CaptureRequest.CONTROL_AF_TRIGGER_START,
                 )
                 session.capture(triggerBuilder.build(), captureCallback, cameraHandler)
-                applyRepeatingRequest()
+
+                if (!lockAeAf && (effectiveFocus == FocusMode.AF_C || effectiveFocus == FocusMode.FACE)) {
+                    val safetyReset = Runnable {
+                        resumeContinuousAfFromTap()
+                    }
+                    tapAfResetRunnable = safetyReset
+                    cameraHandler?.postDelayed(safetyReset, 4500L)
+                }
             } catch (e: Throwable) {
                 Log.w(TAG, "triggerTapToFocus failed", e)
             }
         }
     }
 
+    private fun resumeContinuousAfFromTap() {
+        if (!tapAfActive || isAeAfLocked) return
+        tapAfActive = false
+        tapAfResetRunnable = null
+        activeMeteringRegions = null
+        onAfStateChanged(AfLockState.IDLE)
+
+        val device = cameraDevice ?: return
+        val session = captureSession ?: return
+        val surface = previewSurface ?: return
+        val info = selectedInfo ?: return
+        try {
+            val cancelBuilder = device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW)
+            cancelBuilder.addTarget(surface)
+            configureCommonParams(cancelBuilder, info, settings)
+            cancelBuilder.set(
+                CaptureRequest.CONTROL_AF_TRIGGER,
+                CaptureRequest.CONTROL_AF_TRIGGER_CANCEL,
+            )
+            session.capture(cancelBuilder.build(), captureCallback, cameraHandler)
+        } catch (e: Throwable) {
+            Log.w(TAG, "resumeContinuousAfFromTap cancel failed", e)
+        }
+        applyRepeatingRequest()
+    }
+
     fun unlockAeAf() {
         isAeAfLocked = false
+        tapAfActive = false
         activeMeteringRegions = null
         focusNormX = 0.5f
         focusNormY = 0.5f
         cameraHandler?.post {
+            tapAfResetRunnable?.let { cameraHandler?.removeCallbacks(it) }
+            tapAfResetRunnable = null
+            onAfStateChanged(AfLockState.IDLE)
             val device = cameraDevice ?: return@post
             val session = captureSession ?: return@post
             val surface = previewSurface ?: return@post
@@ -777,17 +891,45 @@ class Camera2Controller(
         )
         builder.set(CaptureRequest.CONTROL_ZOOM_RATIO, clampedZoom)
 
-        // AF Mode & Regions
-        val afMode = if (isAeAfLocked) {
-            CaptureRequest.CONTROL_AF_MODE_AUTO
+        // AF Mode, Regions, & Face Detection Statistics
+        val effectiveFocus = FocusMath.resolveEffectiveFocusMode(
+            requested = cfg.focusMode,
+            supportsManualFocus = info.capabilities.supportsManualFocus,
+            supportsFaceDetect = info.capabilities.supportsFaceDetect,
+        )
+        if (effectiveFocus == FocusMode.MANUAL) {
+            builder.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_OFF)
+            val diopters = FocusMath.sliderToDiopters(
+                sliderPos = cfg.manualFocusPosition,
+                minFocusDistanceDiopters = info.capabilities.minFocusDistanceDiopters,
+            )
+            builder.set(CaptureRequest.LENS_FOCUS_DISTANCE, diopters)
         } else {
-            CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE
+            val afMode = when {
+                isAeAfLocked || tapAfActive || effectiveFocus == FocusMode.AF_S ->
+                    CaptureRequest.CONTROL_AF_MODE_AUTO
+                else ->
+                    CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE
+            }
+            builder.set(CaptureRequest.CONTROL_AF_MODE, afMode)
         }
-        builder.set(CaptureRequest.CONTROL_AF_MODE, afMode)
-        activeMeteringRegions?.let { regions ->
-            builder.set(CaptureRequest.CONTROL_AF_REGIONS, regions)
-            builder.set(CaptureRequest.CONTROL_AE_REGIONS, regions)
+
+        val regions = activeMeteringRegions ?: if (effectiveFocus == FocusMode.FACE) faceMeteringRegions else null
+        if (regions != null) {
+            if (info.maxAfRegions > 0 && effectiveFocus != FocusMode.MANUAL) {
+                builder.set(CaptureRequest.CONTROL_AF_REGIONS, regions)
+            }
+            if (info.maxAeRegions > 0) {
+                builder.set(CaptureRequest.CONTROL_AE_REGIONS, regions)
+            }
         }
+
+        val faceMode = if (effectiveFocus == FocusMode.FACE) {
+            info.bestFaceDetectMode
+        } else {
+            CaptureRequest.STATISTICS_FACE_DETECT_MODE_OFF
+        }
+        builder.set(CaptureRequest.STATISTICS_FACE_DETECT_MODE, faceMode)
 
         // Exposure Mode: Auto + EV or Shutter Priority + Live Auto-ISO
         if (cfg.exposureMode == ExposureMode.SHUTTER_PRIORITY && info.capabilities.supportsManualSensor) {
@@ -986,6 +1128,72 @@ class Camera2Controller(
                     fireStillCaptureRequest()
                 }
             }
+
+            val info = selectedInfo
+            if (info != null) {
+                val effectiveFocus = FocusMath.resolveEffectiveFocusMode(
+                    requested = settings.focusMode,
+                    supportsManualFocus = info.capabilities.supportsManualFocus,
+                    supportsFaceDetect = info.capabilities.supportsFaceDetect,
+                )
+                if (tapAfActive) {
+                    val afState = result.get(CaptureResult.CONTROL_AF_STATE)
+                    if (afState == CaptureResult.CONTROL_AF_STATE_FOCUSED_LOCKED ||
+                        afState == CaptureResult.CONTROL_AF_STATE_NOT_FOCUSED_LOCKED
+                    ) {
+                        val mapped = if (afState == CaptureResult.CONTROL_AF_STATE_FOCUSED_LOCKED) {
+                            AfLockState.FOCUSED
+                        } else {
+                            AfLockState.NOT_FOCUSED
+                        }
+                        onAfStateChanged(mapped)
+                        if (!isAeAfLocked &&
+                            (effectiveFocus == FocusMode.AF_C || effectiveFocus == FocusMode.FACE) &&
+                            tapAfResetRunnable == null
+                        ) {
+                            val resume = Runnable { resumeContinuousAfFromTap() }
+                            tapAfResetRunnable = resume
+                            cameraHandler?.postDelayed(resume, 3500L)
+                        }
+                    }
+                } else if (effectiveFocus == FocusMode.FACE && !isAeAfLocked) {
+                    val now = System.currentTimeMillis()
+                    val faces = result.get(CaptureResult.STATISTICS_FACES)
+                    if (!faces.isNullOrEmpty()) {
+                        lastFaceSeenMs = now
+                        val bestFace = faces.maxByOrNull { f ->
+                            f.bounds.width().toLong() * f.bounds.height().toLong()
+                        }
+                        if (bestFace != null) {
+                            val active = info.activeArraySize
+                            val b = bestFace.bounds
+                            val clamped = Rect(
+                                b.left.coerceIn(active.left, active.right - 2),
+                                b.top.coerceIn(active.top, active.bottom - 2),
+                                b.right.coerceIn(active.left + 2, active.right),
+                                b.bottom.coerceIn(active.top + 2, active.bottom),
+                            )
+                            val cx = clamped.centerX()
+                            val cy = clamped.centerY()
+                            val moveThreshold = (minOf(active.width(), active.height()) * 0.04f).roundToInt()
+                            val movedEnough = abs(cx - lastFaceCenterX) > moveThreshold ||
+                                abs(cy - lastFaceCenterY) > moveThreshold
+                            if ((now - lastFaceUpdateMs) > 250L && (faceMeteringRegions == null || movedEnough)) {
+                                lastFaceUpdateMs = now
+                                lastFaceCenterX = cx
+                                lastFaceCenterY = cy
+                                faceMeteringRegions = arrayOf(
+                                    MeteringRectangle(clamped, MeteringRectangle.METERING_WEIGHT_MAX),
+                                )
+                                applyRepeatingRequest()
+                            }
+                        }
+                    } else if (faceMeteringRegions != null && (now - lastFaceSeenMs) > 1500L) {
+                        faceMeteringRegions = null
+                        applyRepeatingRequest()
+                    }
+                }
+            }
         }
     }
 
@@ -1105,7 +1313,7 @@ class Camera2Controller(
 
         val cx = (originX + sx * visibleW).roundToInt()
         val cy = (originY + sy * visibleH).roundToInt()
-        val halfBox = (minOf(visibleW, visibleH) * 0.08f).roundToInt().coerceAtLeast(32)
+        val halfBox = (minOf(visibleW, visibleH) * 0.10f).roundToInt().coerceAtLeast(32)
 
         return Rect(
             (cx - halfBox).coerceIn(active.left, active.right - 2),

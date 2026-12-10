@@ -6,6 +6,7 @@ import android.graphics.SurfaceTexture
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CameraMetadata
+import android.hardware.camera2.CaptureRequest
 import android.util.Size
 import com.silver.camera.model.CameraCapabilities
 import com.silver.camera.model.FocalLengthMath
@@ -24,6 +25,10 @@ data class SelectedCameraInfo(
     val meteringSize: Size,
     val rawSize: Size? = null,
     val cameraCharacteristics: CameraCharacteristics,
+    val availableAfModes: IntArray = intArrayOf(),
+    val maxAfRegions: Int = 0,
+    val maxAeRegions: Int = 0,
+    val bestFaceDetectMode: Int = CaptureRequest.STATISTICS_FACE_DETECT_MODE_OFF,
     val capabilities: CameraCapabilities,
 )
 
@@ -90,6 +95,23 @@ object CameraCharacteristicsHelper {
         val supportsManual = reqCaps.contains(CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR)
         val hasFlash = chars.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
 
+        val availableAfModes = chars.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES) ?: intArrayOf()
+        val minFocusDistance = chars.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) ?: 0f
+        val supportsManualFocus = minFocusDistance > 0.01f &&
+            availableAfModes.contains(CaptureRequest.CONTROL_AF_MODE_OFF)
+        val maxAfRegions = chars.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AF) ?: 0
+        val maxAeRegions = chars.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AE) ?: 0
+        val faceModes = chars.get(CameraCharacteristics.STATISTICS_INFO_AVAILABLE_FACE_DETECT_MODES)
+            ?: intArrayOf()
+        val bestFaceDetectMode = when {
+            faceModes.contains(CaptureRequest.STATISTICS_FACE_DETECT_MODE_FULL) ->
+                CaptureRequest.STATISTICS_FACE_DETECT_MODE_FULL
+            faceModes.contains(CaptureRequest.STATISTICS_FACE_DETECT_MODE_SIMPLE) ->
+                CaptureRequest.STATISTICS_FACE_DETECT_MODE_SIMPLE
+            else -> CaptureRequest.STATISTICS_FACE_DETECT_MODE_OFF
+        }
+        val supportsFaceDetect = bestFaceDetectMode != CaptureRequest.STATISTICS_FACE_DETECT_MODE_OFF
+
         val map = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
         val previewSizes = map?.getOutputSizes(SurfaceTexture::class.java)?.toList().orEmpty()
         val jpegSizes = map?.getOutputSizes(ImageFormat.JPEG)?.toList().orEmpty()
@@ -129,6 +151,9 @@ object CameraCharacteristicsHelper {
             isoMax = isoMax,
             supportsManualSensor = supportsManual,
             supportsRaw = supportsRaw,
+            supportsManualFocus = supportsManualFocus,
+            supportsFaceDetect = supportsFaceDetect,
+            minFocusDistanceDiopters = minFocusDistance,
             hasFlash = hasFlash,
             hasFrontCamera = hasFront,
             supportedShutterStops = ShutterSpeedTable.supportedStops(expMin, expMax),
@@ -147,6 +172,10 @@ object CameraCharacteristicsHelper {
             meteringSize = meteringSize,
             rawSize = rawSize,
             cameraCharacteristics = chars,
+            availableAfModes = availableAfModes,
+            maxAfRegions = maxAfRegions,
+            maxAeRegions = maxAeRegions,
+            bestFaceDetectMode = bestFaceDetectMode,
             capabilities = capabilities,
         )
     }

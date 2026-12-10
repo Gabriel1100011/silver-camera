@@ -55,6 +55,8 @@ import com.silver.camera.model.ExposureLimitState
 import com.silver.camera.model.ExposureMode
 import com.silver.camera.model.FilmPresetOption
 import com.silver.camera.model.FilmStock
+import com.silver.camera.model.FocusMath
+import com.silver.camera.model.FocusMode
 import com.silver.camera.model.FocalLengthMath
 import com.silver.camera.model.GrainMath
 import com.silver.camera.model.ShutterSpeedStop
@@ -88,6 +90,9 @@ fun FloatingControlDrawers(
     onGrainAmountChanged: (Float) -> Unit,
     onGrainSizeChanged: (Float) -> Unit,
     onResetGrain: () -> Unit,
+    onSelectFocusMode: (FocusMode) -> Unit,
+    onManualFocusChanged: (Float) -> Unit,
+    onManualFocusPresetSelected: (Float) -> Unit,
     onFocalLengthDragged: (Float) -> Unit,
     onPrimeSelected: (Int) -> Unit,
     modifier: Modifier = Modifier,
@@ -147,6 +152,14 @@ fun FloatingControlDrawers(
                 onAmountChanged = onGrainAmountChanged,
                 onSizeChanged = onGrainSizeChanged,
                 onResetGrain = onResetGrain,
+            )
+
+            ActiveDrawer.FOCUS -> FocusDrawer(
+                uiState = uiState,
+                accentColor = filmAccent,
+                onSelectFocusMode = onSelectFocusMode,
+                onManualFocusChanged = onManualFocusChanged,
+                onManualFocusPresetSelected = onManualFocusPresetSelected,
             )
 
             ActiveDrawer.ZOOM -> ZoomDrawer(
@@ -925,6 +938,165 @@ private fun GrainSliderRuler(
                 end = Offset(needleX, size.height),
                 strokeWidth = 2.4.dp.toPx(),
             )
+        }
+    }
+}
+
+@Composable
+private fun FocusDrawer(
+    uiState: CameraUiState,
+    accentColor: Color,
+    onSelectFocusMode: (FocusMode) -> Unit,
+    onManualFocusChanged: (Float) -> Unit,
+    onManualFocusPresetSelected: (Float) -> Unit,
+) {
+    val effectiveMode = uiState.effectiveFocusMode
+    val diopters = FocusMath.sliderToDiopters(
+        sliderPos = uiState.manualFocusPosition,
+        minFocusDistanceDiopters = uiState.capabilities.minFocusDistanceDiopters,
+    )
+    val readout = when (effectiveMode) {
+        FocusMode.AF_C -> "CONTINUOUS"
+        FocusMode.AF_S -> "SINGLE TAP"
+        FocusMode.FACE -> "FACE AF"
+        FocusMode.MANUAL -> "MANUAL · ${FocusMath.formatFocusDistance(diopters)}"
+    }
+
+    LiquidGlassPanel(
+        accentColor = accentColor,
+        accentStrength = 0.20f,
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "FOCUS",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = SilverColors.GlassTextSecondary,
+                )
+                Text(
+                    text = readout,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = accentColor,
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                val modes = buildList {
+                    add(FocusMode.AF_C)
+                    add(FocusMode.AF_S)
+                    if (uiState.capabilities.supportsFaceDetect) add(FocusMode.FACE)
+                    if (uiState.capabilities.supportsManualFocus) add(FocusMode.MANUAL)
+                }
+                modes.forEach { mode ->
+                    val isSel = effectiveMode == mode
+                    LiquidGlassPill(
+                        onClick = { onSelectFocusMode(mode) },
+                        accentColor = accentColor,
+                        isActive = isSel,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    ) {
+                        Text(
+                            text = mode.shortLabel,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (isSel) accentColor else SilverColors.GlassTextSecondary,
+                        )
+                    }
+                }
+            }
+
+            if (effectiveMode == FocusMode.MANUAL) {
+                var widthPx by remember { mutableFloatStateOf(1f) }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text(
+                        text = "NEAR",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = SilverColors.GlassTextMuted,
+                    )
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(32.dp)
+                            .onSizeChanged { widthPx = it.width.toFloat().coerceAtLeast(1f) }
+                            .pointerInput(Unit) {
+                                detectHorizontalDragGestures { change, _ ->
+                                    change.consume()
+                                    onManualFocusChanged((change.position.x / widthPx).coerceIn(0f, 1f))
+                                }
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Canvas(modifier = Modifier.fillMaxWidth().height(24.dp)) {
+                            val totalTicks = 20
+                            for (i in 0..totalTicks) {
+                                val x = (i.toFloat() / totalTicks.toFloat()) * size.width
+                                val major = i % 5 == 0
+                                val tickH = if (major) 12.dp.toPx() else 6.dp.toPx()
+                                drawLine(
+                                    color = if (major) {
+                                        Color.White.copy(alpha = 0.50f)
+                                    } else {
+                                        Color.White.copy(alpha = 0.22f)
+                                    },
+                                    start = Offset(x, size.height - tickH),
+                                    end = Offset(x, size.height),
+                                    strokeWidth = if (major) 1.4.dp.toPx() else 1.dp.toPx(),
+                                )
+                            }
+                            val needleX = uiState.manualFocusPosition.coerceIn(0f, 1f) * size.width
+                            drawLine(
+                                color = accentColor,
+                                start = Offset(needleX, 0f),
+                                end = Offset(needleX, size.height),
+                                strokeWidth = 2.5.dp.toPx(),
+                            )
+                        }
+                    }
+                    Text(
+                        text = "∞",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = SilverColors.GlassTextMuted,
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                ) {
+                    val presets = listOf(
+                        "MACRO" to uiState.capabilities.minFocusDistanceDiopters,
+                        "1m" to 1.0f,
+                        "2m" to 0.5f,
+                        "∞" to 0.0f,
+                    )
+                    presets.forEach { (label, presetDiopters) ->
+                        val isNear = kotlin.math.abs(diopters - presetDiopters) < 0.25f
+                        LiquidGlassPill(
+                            onClick = { onManualFocusPresetSelected(presetDiopters) },
+                            accentColor = accentColor,
+                            isActive = isNear,
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 5.dp),
+                        ) {
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (isNear) accentColor else SilverColors.GlassTextSecondary,
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 }

@@ -16,6 +16,7 @@ import com.silver.camera.model.ExposureMode
 import com.silver.camera.model.FilmPresetOption
 import com.silver.camera.model.FilmStock
 import com.silver.camera.model.FlashMode
+import com.silver.camera.model.FocusMode
 import com.silver.camera.model.GrainMath
 import com.silver.camera.model.GridOverlayMode
 import com.silver.camera.model.HdrMode
@@ -34,6 +35,8 @@ data class PersistedCameraSettings(
     val hasStoredHalation: Boolean = false,
     val hdrMode: HdrMode = HdrMode.OFF,
     val captureFormat: CaptureFormat = CaptureFormat.JPEG,
+    val focusMode: FocusMode = FocusMode.AF_C,
+    val manualFocusPosition: Float = 0.72f,
     val bwFilter: BwLightFilter = BwLightFilter.NONE,
     val aspectFrame: AspectFrame = AspectFrame.RATIO_3_2,
     val exposureMode: ExposureMode = ExposureMode.AUTO,
@@ -67,6 +70,8 @@ class CameraPreferencesRepository(private val context: Context) {
         val HALATION_ENABLED = booleanPreferencesKey("halation_enabled")
         val HDR_MODE = stringPreferencesKey("hdr_mode")
         val CAPTURE_FORMAT = stringPreferencesKey("capture_format")
+        val FOCUS_MODE = stringPreferencesKey("focus_mode")
+        val MANUAL_FOCUS_POS = floatPreferencesKey("manual_focus_pos")
     }
 
     val settingsFlow: Flow<PersistedCameraSettings> = context.cameraPrefsDataStore.data.map { prefs ->
@@ -84,6 +89,10 @@ class CameraPreferencesRepository(private val context: Context) {
         val captureFormat = prefs[Keys.CAPTURE_FORMAT]
             ?.let { runCatching { CaptureFormat.valueOf(it) }.getOrNull() }
             ?: CaptureFormat.JPEG
+        val focusMode = prefs[Keys.FOCUS_MODE]
+            ?.let { runCatching { FocusMode.valueOf(it) }.getOrNull() }
+            ?: FocusMode.AF_C
+        val manualFocusPos = (prefs[Keys.MANUAL_FOCUS_POS] ?: 0.72f).coerceIn(0f, 1f)
         val customGrain = prefs[Keys.GRAIN_CUSTOM] ?: false
         PersistedCameraSettings(
             filmStock = stock,
@@ -93,6 +102,8 @@ class CameraPreferencesRepository(private val context: Context) {
             hasStoredHalation = hasStoredHalation,
             hdrMode = hdrMode,
             captureFormat = captureFormat,
+            focusMode = focusMode,
+            manualFocusPosition = manualFocusPos,
             bwFilter = prefs[Keys.BW_FILTER]?.let { runCatching { BwLightFilter.valueOf(it) }.getOrNull() }
                 ?: BwLightFilter.NONE,
             aspectFrame = prefs[Keys.ASPECT_FRAME]?.let { runCatching { AspectFrame.valueOf(it) }.getOrNull() }
@@ -186,5 +197,13 @@ class CameraPreferencesRepository(private val context: Context) {
 
     suspend fun updateCaptureFormat(format: CaptureFormat) {
         context.cameraPrefsDataStore.edit { it[Keys.CAPTURE_FORMAT] = format.name }
+    }
+
+    suspend fun updateFocusMode(mode: FocusMode) {
+        context.cameraPrefsDataStore.edit { it[Keys.FOCUS_MODE] = mode.name }
+    }
+
+    suspend fun updateManualFocusPosition(pos: Float) {
+        context.cameraPrefsDataStore.edit { it[Keys.MANUAL_FOCUS_POS] = pos.coerceIn(0f, 1f) }
     }
 }

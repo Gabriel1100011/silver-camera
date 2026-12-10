@@ -3,6 +3,7 @@ package com.silver.camera.ui
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.tooling.preview.Preview
 import com.silver.camera.model.ActiveDrawer
+import com.silver.camera.model.AfLockState
 import com.silver.camera.model.AspectFrame
 import com.silver.camera.model.BwLightFilter
 import com.silver.camera.model.CameraCapabilities
@@ -15,6 +16,8 @@ import com.silver.camera.model.DngDevelopRecipe
 import com.silver.camera.model.ExposureMode
 import com.silver.camera.model.FilmStock
 import com.silver.camera.model.FilterDialogState
+import com.silver.camera.model.FocusIndicatorState
+import com.silver.camera.model.FocusMode
 import com.silver.camera.model.HdrMode
 import com.silver.camera.model.WhiteBalanceMode
 import com.silver.camera.ui.theme.SilverCameraTheme
@@ -202,6 +205,29 @@ fun PreviewFilmDrawerWithCustomFilters() {
     }
 }
 
+@Preview(showBackground = true, backgroundColor = 0xFF000000, widthDp = 412, heightDp = 915)
+@Composable
+fun PreviewFocusDrawerManual() {
+    SilverCameraTheme {
+        PreviewCameraHost(
+            CameraUiState(
+                filmStock = FilmStock.COLOR_200,
+                activeDrawer = ActiveDrawer.FOCUS,
+                focusMode = FocusMode.MANUAL,
+                manualFocusPosition = 0.68f,
+                evCompensation = 0.67f,
+                focusIndicator = FocusIndicatorState(
+                    xFraction = 0.48f,
+                    yFraction = 0.44f,
+                    isLocked = false,
+                    id = 1L,
+                    afState = AfLockState.FOCUSED,
+                ),
+            ),
+        )
+    }
+}
+
 @Composable
 private fun PreviewCameraHost(state: CameraUiState) {
     CameraScreen(
@@ -237,6 +263,10 @@ private fun PreviewCameraHost(state: CameraUiState) {
         onGrainAmountChanged = {},
         onGrainSizeChanged = {},
         onResetGrain = {},
+        onSelectFocusMode = {},
+        onManualFocusChanged = {},
+        onManualFocusPresetSelected = {},
+        onAdjustEvDelta = {},
         onFocalLengthDragged = {},
         onPrimeSelected = {},
         onQuickSwipeZoom = {},

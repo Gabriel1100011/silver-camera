@@ -22,6 +22,7 @@ import com.silver.camera.gl.FilmPreviewRenderer
 import com.silver.camera.gl.FilmRenderConfig
 import com.silver.camera.haptics.CameraHaptics
 import com.silver.camera.model.ActiveDrawer
+import com.silver.camera.model.AfLockState
 import com.silver.camera.model.AspectCropMath
 import com.silver.camera.model.AspectFrame
 import com.silver.camera.model.AwbTarget
@@ -36,6 +37,8 @@ import com.silver.camera.model.FilmStock
 import com.silver.camera.model.FilterDialogState
 import com.silver.camera.model.FlashMode
 import com.silver.camera.model.FocusIndicatorState
+import com.silver.camera.model.FocusMath
+import com.silver.camera.model.FocusMode
 import com.silver.camera.model.FocalLengthMath
 import com.silver.camera.model.GrainMath
 import com.silver.camera.model.HdrBracketMath
@@ -86,6 +89,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     private var lastHapticWbKelvin: Int = WhiteBalanceMath.DAYLIGHT_ANCHOR_KELVIN
     private var lastHapticGrainAmountTick: Int = -1
     private var lastHapticGrainSizeTick: Int = -1
+    private var lastHapticFocusTick: Int = -1
 
     private val cameraController = Camera2Controller(
         context = application,
@@ -124,6 +128,17 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     meteredIso = iso,
                     liveShutterNs = shutterNs,
                     exposureLimitState = limitState,
+                )
+            }
+        },
+        onAfStateChanged = { afState ->
+            if (afState == AfLockState.FOCUSED) {
+                haptics.dialTick()
+            }
+            _uiState.update { state ->
+                state.copy(
+                    afLockState = afState,
+                    focusIndicator = state.focusIndicator?.copy(afState = afState),
                 )
             }
         },
@@ -183,6 +198,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     halationEnabled = resolvedHalation,
                     hdrMode = saved.hdrMode,
                     captureFormat = saved.captureFormat,
+                    focusMode = saved.focusMode,
+                    manualFocusPosition = saved.manualFocusPosition,
                 )
             }
             val activeCustom = _uiState.value.activeFilmPreset.customFilter
@@ -788,20 +805,101 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         pushCameraSettings()
     }
 
+    fun selectFocusMode(mode: FocusMode) {
+        val state = _uiState.value
+        if (mode == FocusMode.MANUAL && !state.capabilities.supportsManualFocus) {
+            _uiState.update { it.copy(statusNotice = "Manual focus unavailable on this lens") }
+            return
+        }
+        if (mode == FocusMode.FACE && !state.capabilities.supportsFaceDetect) {
+            _uiState.update { it.copy(statusNotice = "Face detection unavailable on this lens") }
+            return
+        }
+        haptics.modeSwitch()
+        _uiState.update {
+            it.copy(
+                focusMode = mode,
+                isAeAfLocked = false,
+                focusIndicator = null,
+                afLockState = AfLockState.IDLE,
+            )
+        }
+        pushCameraSettings()
+        viewModelScope.launch { prefsRepo.updateFocusMode(mode) }
+    }
+
+    fun updateManualFocusPosition(position: Float) {
+        val clamped = position.coerceIn(0f, 1f)
+        val tick = (clamped * 25f).roundToInt()
+        if (tick != lastHapticFocusTick) {
+            lastHapticFocusTick = tick
+            haptics.dialTick()
+        }
+        _uiState.update {
+            it.copy(
+                focusMode = FocusMode.MANUAL,
+                manualFocusPosition = clamped,
+            )
+        }
+        pushCameraSettings()
+        viewModelScope.launch {
+            prefsRepo.updateFocusMode(FocusMode.MANUAL)
+            prefsRepo.updateManualFocusPosition(clamped)
+        }
+    }
+
+    fun selectManualFocusPresetDiopters(diopters: Float) {
+        val maxD = _uiState.value.capabilities.minFocusDistanceDiopters
+        val pos = FocusMath.dioptersToSlider(diopters, maxD)
+        haptics.modeSwitch()
+        _uiState.update {
+            it.copy(
+                focusMode = FocusMode.MANUAL,
+                manualFocusPosition = pos,
+            )
+        }
+        pushCameraSettings()
+        viewModelScope.launch {
+            prefsRepo.updateFocusMode(FocusMode.MANUAL)
+            prefsRepo.updateManualFocusPosition(pos)
+        }
+    }
+
+    fun adjustEvByDelta(deltaEv: Float) {
+        val state = _uiState.value
+        val caps = state.capabilities
+        val nextEv = (state.evCompensation + deltaEv).coerceIn(caps.minEv, caps.maxEv)
+        val tick = (nextEv * 3f).roundToInt()
+        if (tick != lastHapticEvTick) {
+            lastHapticEvTick = tick
+            haptics.dialTick()
+        }
+        _uiState.update { it.copy(evCompensation = nextEv) }
+        pushCameraSettings()
+    }
+
     fun tapToFocus(normX: Float, normY: Float, lockAeAf: Boolean) {
         if (lockAeAf) {
             haptics.focusLock()
         } else {
             haptics.dialTick()
         }
+        val state = _uiState.value
+        val initialAf = if (state.effectiveFocusMode == FocusMode.MANUAL) {
+            AfLockState.FOCUSED
+        } else {
+            AfLockState.SCANNING
+        }
         _uiState.update {
             it.copy(
                 isAeAfLocked = lockAeAf,
+                afLockState = initialAf,
                 focusIndicator = FocusIndicatorState(
                     xFraction = normX,
                     yFraction = normY,
                     isLocked = lockAeAf,
                     id = System.nanoTime(),
+                    afState = initialAf,
                 ),
             )
         }
@@ -817,7 +915,11 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     fun unlockAeAf() {
         haptics.modeSwitch()
         _uiState.update {
-            it.copy(isAeAfLocked = false, focusIndicator = null)
+            it.copy(
+                isAeAfLocked = false,
+                focusIndicator = null,
+                afLockState = AfLockState.IDLE,
+            )
         }
         cameraController.unlockAeAf()
     }
@@ -1000,6 +1102,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 awbTargetOverride = awbOverride,
                 hdrMode = if (state.isHdrEffective) HdrMode.ON else HdrMode.OFF,
                 captureFormat = state.effectiveCaptureFormat,
+                focusMode = state.effectiveFocusMode,
+                manualFocusPosition = state.manualFocusPosition,
             ),
         )
     }

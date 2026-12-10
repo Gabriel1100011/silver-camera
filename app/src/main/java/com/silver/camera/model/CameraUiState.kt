@@ -30,6 +30,7 @@ enum class ActiveDrawer {
     EXPOSURE,
     WHITE_BALANCE,
     GRAIN,
+    FOCUS,
     ZOOM,
     TOP_MENU,
 }
@@ -44,6 +45,7 @@ data class FocusIndicatorState(
     val yFraction: Float,
     val isLocked: Boolean,
     val id: Long,
+    val afState: AfLockState = AfLockState.IDLE,
 )
 
 data class CameraCapabilities(
@@ -59,6 +61,9 @@ data class CameraCapabilities(
     val isoMax: Int = 3200,
     val supportsManualSensor: Boolean = true,
     val supportsRaw: Boolean = false,
+    val supportsManualFocus: Boolean = true,
+    val supportsFaceDetect: Boolean = true,
+    val minFocusDistanceDiopters: Float = 10.0f,
     val hasFlash: Boolean = true,
     val hasFrontCamera: Boolean = true,
     val supportedShutterStops: List<ShutterSpeedStop> = ShutterSpeedTable.ALL_STOPS,
@@ -114,6 +119,9 @@ data class CameraUiState(
     val shutterFlashTick: Long = 0L,
     val focusIndicator: FocusIndicatorState? = null,
     val isAeAfLocked: Boolean = false,
+    val focusMode: FocusMode = FocusMode.AF_C,
+    val manualFocusPosition: Float = 0.72f,
+    val afLockState: AfLockState = AfLockState.IDLE,
     val statusNotice: String? = null,
 ) {
     val visibleFilmPresets: List<FilmPresetOption>
@@ -139,5 +147,12 @@ data class CameraUiState(
             flashMode = flashMode,
             supportsManualSensor = capabilities.supportsManualSensor,
             effectiveFormat = effectiveCaptureFormat,
+        )
+
+    val effectiveFocusMode: FocusMode
+        get() = FocusMath.resolveEffectiveFocusMode(
+            requested = focusMode,
+            supportsManualFocus = capabilities.supportsManualFocus,
+            supportsFaceDetect = capabilities.supportsFaceDetect,
         )
 }

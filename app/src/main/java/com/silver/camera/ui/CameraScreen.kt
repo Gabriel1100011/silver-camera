@@ -36,6 +36,7 @@ import com.silver.camera.model.CustomWbTarget
 import com.silver.camera.model.ExposureMode
 import com.silver.camera.model.FilmPresetOption
 import com.silver.camera.model.FilmStock
+import com.silver.camera.model.FocusMode
 import com.silver.camera.model.HdrBracketMath
 import com.silver.camera.model.ShutterSpeedStop
 import com.silver.camera.model.WhiteBalanceMode
@@ -82,6 +83,10 @@ fun CameraScreen(
     onGrainAmountChanged: (Float) -> Unit,
     onGrainSizeChanged: (Float) -> Unit,
     onResetGrain: () -> Unit,
+    onSelectFocusMode: (FocusMode) -> Unit,
+    onManualFocusChanged: (Float) -> Unit,
+    onManualFocusPresetSelected: (Float) -> Unit,
+    onAdjustEvDelta: (Float) -> Unit,
     onFocalLengthDragged: (Float) -> Unit,
     onPrimeSelected: (Int) -> Unit,
     onQuickSwipeZoom: (Float) -> Unit,
@@ -135,10 +140,16 @@ fun CameraScreen(
                 aspectFrame = uiState.aspectFrame,
                 gridMode = uiState.gridOverlayMode,
                 focusIndicator = uiState.focusIndicator,
+                evCompensation = uiState.evCompensation,
+                minEv = uiState.capabilities.minEv,
+                maxEv = uiState.capabilities.maxEv,
+                canAdjustEvInline = uiState.exposureMode == ExposureMode.AUTO ||
+                    uiState.capabilities.supportsManualSensor,
                 accentColor = filmAccent,
                 iconRotationDegrees = uiState.iconRotationDegrees,
                 shutterFlashTick = uiState.shutterFlashTick,
                 onTapFocus = onTapFocus,
+                onAdjustEvDelta = onAdjustEvDelta,
                 onPinchZoom = onPinchZoom,
                 onDismissDrawer = onDismissDrawer,
                 modifier = Modifier
@@ -167,6 +178,7 @@ fun CameraScreen(
             ),
             captureFormat = uiState.effectiveCaptureFormat,
             supportsRaw = uiState.capabilities.supportsRaw,
+            focusMode = uiState.effectiveFocusMode,
             accentColor = filmAccent,
             iconRotationDegrees = uiState.iconRotationDegrees,
             onCycleFlash = onCycleFlash,
@@ -176,6 +188,7 @@ fun CameraScreen(
             onToggleGrainDrawer = { onToggleDrawer(ActiveDrawer.GRAIN) },
             onToggleHalation = onToggleHalation,
             onToggleHdr = onToggleHdr,
+            onToggleFocusDrawer = { onToggleDrawer(ActiveDrawer.FOCUS) },
             onCycleCaptureFormat = onCycleCaptureFormat,
             onCycleBwFilter = onCycleBwFilter,
             onUnlockAeAf = onUnlockAeAf,
@@ -223,6 +236,9 @@ fun CameraScreen(
                 onGrainAmountChanged = onGrainAmountChanged,
                 onGrainSizeChanged = onGrainSizeChanged,
                 onResetGrain = onResetGrain,
+                onSelectFocusMode = onSelectFocusMode,
+                onManualFocusChanged = onManualFocusChanged,
+                onManualFocusPresetSelected = onManualFocusPresetSelected,
                 onFocalLengthDragged = onFocalLengthDragged,
                 onPrimeSelected = onPrimeSelected,
             )
